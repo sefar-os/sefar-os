@@ -1,0 +1,70 @@
+--- a/headless/BUILD.gn
++++ b/headless/BUILD.gn
+@@ -946,3 +946,29 @@
+ 
+   configs += [ ":headless_defines_config" ]
+ }
++
++if (is_sefar) {
++  executable("sefar-browser") {
++    sources = [
++      "app/headless_shell_main.cc",
++      "app/sefar_browser.cc",
++    ]
++    deps = [
++      ":headless_shell_lib",
++      "//base",
++      "//content/public/app",
++      "//content/public/browser",
++      "//content/public/common",
++      "//ui/aura",
++      "//ui/platform_window",
++      "//url",
++    ]
++    configs += [ ":headless_defines_config" ]
++    if (!headless_use_embedded_resources) {
++      data = [
++        "$root_out_dir/headless_lib_data.pak",
++        "$root_out_dir/headless_lib_strings.pak",
++      ]
++    }
++  }
++}
+--- a/headless/lib/browser/headless_platform_delegate_aura.cc
++++ b/headless/lib/browser/headless_platform_delegate_aura.cc
+@@ -5,6 +5,8 @@
+ #include "headless/lib/browser/headless_platform_delegate.h"
+ 
+ #include <memory>
++
++#include "base/command_line.h"
+ 
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+@@ -42,6 +44,12 @@
+   observer->OnDeviceListsComplete();
+   // This suppresses mousemove events from WindowEventDispatcher, which
+   // matches Mac and Windows behavior.
++#if BUILDFLAG(IS_SEFAR)
++  if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          "ozone-platform") == "sefar") {
++    return;
++  }
++#endif
+   ui::PlatformEventSource::SetIgnoreNativePlatformEvents(true);
+ }
+ 
+--- a/headless/lib/headless_content_main_delegate.cc
++++ b/headless/lib/headless_content_main_delegate.cc
+@@ -267,7 +267,10 @@
+ #if BUILDFLAG(IS_OZONE)
+   // The headless backend is automatically chosen for a headless build, but also
+   // adding it here allows us to run in a non-headless build too.
+-  command_line->AppendSwitchASCII(::switches::kOzonePlatform, "headless");
++#if BUILDFLAG(IS_SEFAR)
++  if (command_line->GetSwitchValueASCII(::switches::kOzonePlatform) != "sefar")
++#endif
++    command_line->AppendSwitchASCII(::switches::kOzonePlatform, "headless");
+ #endif
+ 
+   // When running headless there is no need to suppress input until content

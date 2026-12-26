@@ -1,0 +1,15 @@
+--- a/sql/database.cc
++++ b/sql/database.cc
+@@ -496,7 +496,12 @@
+ 
+ Database::Database(DatabaseOptions options, Database::Tag tag)
+     : options_(options),
++#if BUILDFLAG(IS_SEFAR)
++      // A mapped file is a copy there: later writes would not show in it.
++      mmap_disabled_(true),
++#else
+       mmap_disabled_(!options.mmap_enabled_),
++#endif
+       histogram_tag_(tag.value),
+       tracing_track_(
+           perfetto::NamedTrack::FromPointer(perfetto::StaticString(tag.value),

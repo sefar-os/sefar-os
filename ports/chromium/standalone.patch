@@ -1,0 +1,213 @@
+--- a/url/third_party/mozilla/url_parse.h
++++ b/url/third_party/mozilla/url_parse.h
+@@ -15,7 +15,6 @@
+ #include "base/compiler_specific.h"
+ #include "base/component_export.h"
+ #include "base/numerics/safe_conversions.h"
+-#include "third_party/crubit/support/annotations.h"
+ 
+ namespace url {
+ 
+@@ -175,7 +174,7 @@
+ // is also used for moving) + destroying the source doesn't depend on the
+ // address of `this` (`inner_parsed_` is owned and doesn't point back to
+ // `this`).
+-struct CRUBIT_UNSAFE_BITWISE_RELOCATABLE COMPONENT_EXPORT(URL) Parsed {
++struct COMPONENT_EXPORT(URL) Parsed {
+   // Identifies different components.
+   enum ComponentType {
+     SCHEME,
+@@ -405,8 +404,10 @@
+ COMPONENT_EXPORT(URL) Parsed ParseFileUrl(std::u16string_view url);
+ 
+ // Filesystem URLs are structured differently than other URLs.
++#if !defined(SEFAR_URL_STANDALONE)
+ COMPONENT_EXPORT(URL) Parsed ParseFileSystemUrl(std::string_view url);
+ COMPONENT_EXPORT(URL) Parsed ParseFileSystemUrl(std::u16string_view url);
++#endif
+ 
+ // ParseMailtoUrl is for mailto: urls. They are made up scheme,path,query
+ COMPONENT_EXPORT(URL) Parsed ParseMailtoUrl(std::string_view url);
+--- a/url/third_party/mozilla/url_parse.cc
++++ b/url/third_party/mozilla/url_parse.cc
+@@ -43,8 +43,11 @@
+ 
+ #include "base/check_op.h"
+ #include "url/url_parse_internal.h"
++#include "url/url_constants.h"
++#if !defined(SEFAR_URL_STANDALONE)
+ #include "url/url_util.h"
+ #include "url/url_util_internal.h"
++#endif
+ 
+ namespace url {
+ 
+@@ -479,6 +482,7 @@
+   return parsed;
+ }
+ 
++#if !defined(SEFAR_URL_STANDALONE)
+ template <typename CharT>
+ Parsed DoParseFileSystemUrl(std::basic_string_view<CharT> url) {
+   // Strip leading & trailing spaces and control characters.
+@@ -583,6 +587,7 @@
+   return parsed;
+ }
+ 
++#endif
+ // Initializes a path URL which is merely a scheme followed by a path. Examples
+ // include "about:foo" and "javascript:alert('bar');"
+ template <typename CharT>
+@@ -1062,6 +1067,7 @@
+   *parsed = ParsePathUrl(std::string_view(url, url_len), trim_path_end);
+ }
+ 
++#if !defined(SEFAR_URL_STANDALONE)
+ Parsed ParseFileSystemUrl(std::string_view url) {
+   return DoParseFileSystemUrl(url);
+ }
+@@ -1069,6 +1075,7 @@
+ Parsed ParseFileSystemUrl(std::u16string_view url) {
+   return DoParseFileSystemUrl(url);
+ }
++#endif
+ 
+ Parsed ParseMailtoUrl(std::string_view url) {
+   return DoParseMailtoUrl(url);
+--- a/mojo/public/c/system/thunks.cc
++++ b/mojo/public/c/system/thunks.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "mojo/public/c/system/thunks.h"
+ 
++#include <cstdio>
++#include <cstdlib>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
+@@ -13,10 +15,6 @@
+ 
+ #include "base/check_op.h"
+ #include "base/compiler_specific.h"
+-#include "base/files/file_path.h"
+-#include "base/logging.h"
+-#include "base/no_destructor.h"
+-#include "base/notreached.h"
+ #include "build/build_config.h"
+ #include "mojo/public/c/system/core.h"
+ #include "mojo/public/c/system/data_pipe.h"
+@@ -32,13 +30,12 @@
+ 
+ MojoResult NotImplemented(const char* name) {
+   if (g_thunks.size > 0) {
+-    DLOG(ERROR) << "Function 'Mojo" << name
+-                << "()' not supported in this version of Mojo Core.";
++    std::fprintf(stderr, "Mojo%s is not supported by this Mojo Core.\n", name);
+     return MOJO_RESULT_UNIMPLEMENTED;
+   }
+ 
+-  LOG(FATAL) << "Mojo has not been initialized in this process. You must call "
+-             << "mojo::core::Init() as an embedder.";
++  std::fputs("Mojo Core has not been initialized.\n", stderr);
++  std::abort();
+ }
+ 
+ }  // namespace
+--- a/base/synchronization/lock.h
++++ b/base/synchronization/lock.h
+@@ -11,7 +11,6 @@
+ #include "base/synchronization/lock_subtle.h"
+ #include "base/thread_annotations.h"  // IWYU pragma: export
+ #include "build/build_config.h"
+-#include "third_party/crubit/support/annotations.h"
+ 
+ #if EXPENSIVE_DCHECKS_ARE_ON()
+ #include "base/compiler_specific.h"
+@@ -30,7 +29,7 @@
+ // `CRUBIT_NEVER_BITWISE_RELOCATABLE`, POSIX doesn't allow using a copy of a
+ // `pthread_mutex_t`, and because a `ConditionVariable` stores a pointer into
+ // the `Lock` that it uses.
+-class CRUBIT_NEVER_BITWISE_RELOCATABLE LOCKABLE BASE_EXPORT Lock {
++class LOCKABLE BASE_EXPORT Lock {
+  public:
+   static const LockMetricTag& GetBaseLockMetricTag();
+   static const LockMetricTagList& GetBaseLockMetricTagList();
+--- a/base/memory/weak_ptr.h
++++ b/base/memory/weak_ptr.h
+@@ -85,7 +85,6 @@
+ #include "base/memory/safe_ref_traits.h"
+ #include "base/sequence_checker.h"
+ #include "base/synchronization/atomic_flag.h"
+-#include "third_party/crubit/support/annotations.h"
+ 
+ namespace base {
+ 
+@@ -429,7 +428,7 @@
+ // store the address of a `T` object.  This makes `T` not bitwise-relocatable
+ // when it stores the factory as a member (typically `weak_factory_{this}`).
+ template <class T>
+-class CRUBIT_NEVER_BITWISE_RELOCATABLE WeakPtrFactory
++class WeakPtrFactory
+     : public internal::WeakPtrFactoryBase {
+  public:
+   WeakPtrFactory() = delete;
+--- a/base/synchronization/lock_impl_posix.cc
++++ b/base/synchronization/lock_impl_posix.cc
+@@ -14,7 +14,6 @@
+ #include "base/check_op.h"
+ #include "base/posix/safe_strerror.h"
+ #include "base/synchronization/lock.h"
+-#include "base/synchronization/lock_metrics_recorder.h"
+ #include "base/synchronization/lock_subtle.h"
+ #include "base/synchronization/synchronization_buildflags.h"
+ #include "base/system/sys_info.h"
+@@ -139,7 +138,8 @@
+   }
+ #endif  // BUILDFLAG(IS_POSIX)
+ 
+-  LockMetricsRecorder::ScopedLockAcquisitionTimer timer(tags);
++  // The standalone target has no Chromium metrics service.
++  (void)tags;
+   int rv = pthread_mutex_lock(&native_handle_);
+   DCHECK_EQ(rv, 0) << ". " << SystemErrorCodeToString(rv);
+ }
+--- a/base/files/file_tracing.h
++++ b/base/files/file_tracing.h
+@@ -9,6 +9,8 @@
+ 
+ #include "base/base_export.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/tracing_buildflags.h"
++#if BUILDFLAG(ENABLE_BASE_TRACING)
+ #include "base/trace_event/trace_event.h"
+ #include "third_party/perfetto/include/perfetto/tracing/string_helpers.h"
+ 
+@@ -20,6 +22,10 @@
+               perfetto::Flow::FromPointer(this), "path", \
+               this->path_.AsUTF8Unsafe(), "size", size);
+ 
++#else
++#define SCOPED_FILE_TRACE_WITH_SIZE(name, size) ((void)0)
++#endif
++
+ #define SCOPED_FILE_TRACE(name) SCOPED_FILE_TRACE_WITH_SIZE(name, 0)
+ 
+ #endif  // BASE_FILES_FILE_TRACING_H_
+--- a/base/process/process_posix.cc
++++ b/base/process/process_posix.cc
+@@ -22,7 +22,6 @@
+ #include "base/process/kill.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "base/time/time.h"
+-#include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -404,7 +403,6 @@
+     return false;
+   }
+ 
+-  TRACE_EVENT0("base", "Process::WaitForExitWithTimeout");
+ 
+   const base::ProcessHandle parent_pid = base::GetParentProcessId(handle);
+   const bool exited = (parent_pid < 0);

@@ -1,0 +1,12 @@
+--- a/third_party/angle/gni/angle.gni
++++ b/third_party/angle/gni/angle.gni
+@@ -187,7 +187,8 @@
+ 
+   # Vulkan loader is statically linked on Mac unless the embedder specifies
+   # otherwise. http://anglebug.com/40096682
+-  angle_shared_libvulkan = !is_mac || angle_shared_libvulkan_on_mac
++  angle_shared_libvulkan = current_os != "sefar" &&
++                           (!is_mac || angle_shared_libvulkan_on_mac)
+ 
+   # There's no "is_winuwp" helper in BUILDCONFIG.gn, so we define one ourselves
+   # Windows App SDK is almost UWP but for Win32, so we want all the same things

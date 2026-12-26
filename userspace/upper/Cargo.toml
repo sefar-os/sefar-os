@@ -1,0 +1,14 @@
+[package]
+name = "upper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "upper"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+libsefar = { path = "../libsefar" }

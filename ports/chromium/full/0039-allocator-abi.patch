@@ -1,0 +1,43 @@
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_tls.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_tls.h
+@@ -102,6 +102,9 @@
+ // `sizeof(ThreadCache)` triggers a compile-time failure pointing here.
+ #if PA_BUILDFLAG(HAS_64_BIT_POINTERS)
+ constexpr inline size_t kThreadCacheStorageSize =
++#if defined(__sefar__)
++    8 +  // Extra storage for the x86-64 Sefar lock layout.
++#endif
+     1392 + (PA_BUILDFLAG(ENABLE_PARTITION_LOCK_PRIORITY_INHERITANCE) ? 8 : 0) +
+     ((PA_BUILDFLAG(EXPENSIVE_DCHECKS_ARE_ON) ||
+       PA_BUILDFLAG(ENABLE_PARTITION_LOCK_REENTRANCY_CHECK))
+--- a/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_internals.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim_internals.h
+@@ -10,7 +10,7 @@
+ 
+ #if defined(__GNUC__)
+ 
+-#if PA_BUILDFLAG(IS_POSIX)
++#if PA_BUILDFLAG(IS_POSIX) && __has_include(<sys/cdefs.h>)
+ #include <sys/cdefs.h>  // for __THROW
+ #endif
+ 
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/threading/platform_thread_posix.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/threading/platform_thread_posix.cc
+@@ -18,7 +18,7 @@
+ #include "partition_alloc/partition_alloc_base/logging.h"
+ #include "partition_alloc/partition_alloc_base/threading/platform_thread_internal_posix.h"
+ 
+-#if PA_BUILDFLAG(IS_LINUX) || PA_BUILDFLAG(IS_CHROMEOS)
++#if PA_BUILDFLAG(IS_LINUX) || PA_BUILDFLAG(IS_CHROMEOS) || defined(__sefar__)
+ #include <sys/syscall.h>
+ #include <atomic>
+ #endif
+@@ -35,7 +35,7 @@
+   // into the kernel.
+ #if PA_BUILDFLAG(IS_APPLE)
+   return pthread_mach_thread_np(pthread_self());
+-#elif PA_BUILDFLAG(IS_LINUX) || PA_BUILDFLAG(IS_CHROMEOS)
++#elif PA_BUILDFLAG(IS_LINUX) || PA_BUILDFLAG(IS_CHROMEOS) || defined(__sefar__)
+   // Unlike base/threading/platform_thread_posix.cc, we avoid using thread_local
+   // for thread_id caching. This prevents reentrancy issues within
+   // PartitionAlloc, as reported in crbug.com/476192650. Since

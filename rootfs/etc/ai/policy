@@ -1,0 +1,24 @@
+# Sefar OS AI assistant policy (part of the read-only system image).
+#
+# Every action the assistant plans goes through the Permission Gateway:
+#   allow   - run without asking
+#   confirm - ask the user first (default answer: no)
+#   deny    - never run
+# Unknown tools are always denied. The kernel sandbox enforces write_roots
+# and network/spawn rights independently of this file.
+
+tool list_dir     allow
+tool read_file    allow
+tool system_info  allow
+tool processes    allow
+tool ping         allow
+tool make_dir     confirm
+tool write_file   confirm
+tool delete       confirm
+tool http_get     confirm
+tool run          confirm
+
+read_roots  /
+write_roots /tmp ~
+programs    hello upper ping http
+network     yes

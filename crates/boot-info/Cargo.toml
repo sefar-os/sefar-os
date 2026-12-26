@@ -1,0 +1,8 @@
+[package]
+name = "boot-info"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "What Sefar Boot hands to the Sefar Kernel (no_std, no dependencies)"
+
+[dependencies]

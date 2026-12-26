@@ -1,0 +1,43 @@
+--- a/third_party/blink/renderer/platform/wtf/stack_util.cc
++++ b/third_party/blink/renderer/platform/wtf/stack_util.cc
+@@ -76,7 +76,7 @@
+   // FIXME: On Mac OSX and Linux, this method cannot estimate stack size
+   // correctly for the main thread.
+ 
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_SEFAR) || \
+     BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FREEBSD) || BUILDFLAG(IS_FUCHSIA)
+   // pthread_getattr_np() can fail if the thread is not invoked by
+   // pthread_create() (e.g., the main thread of blink_unittests).
+@@ -153,7 +153,7 @@
+ thread_local void* thread_stack_start = nullptr;
+ 
+ void* GetStackStartImpl() {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++#if BUILDFLAG(IS_SEFAR) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+     BUILDFLAG(IS_FREEBSD) || BUILDFLAG(IS_FUCHSIA)
+   pthread_attr_t attr;
+   int error;
+--- a/third_party/libzip/src/lib/zipint.h
++++ b/third_party/libzip/src/lib/zipint.h
+@@ -35,6 +35,9 @@
+ */
+ 
+ #include "compat.h"
++#if defined(__sefar__)
++#include <strings.h>
++#endif
+ 
+ #ifdef ZIP_ALLOCATE_BUFFER
+ #include <stdlib.h>
+--- a/third_party/zlib/contrib/minizip/ioapi.c
++++ b/third_party/zlib/contrib/minizip/ioapi.c
+@@ -14,7 +14,7 @@
+         #define _CRT_SECURE_NO_WARNINGS
+ #endif
+ 
+-#if defined(__APPLE__) || defined(__Fuchsia__) || defined(IOAPI_NO_64) || defined(__HAIKU__) || defined(MINIZIP_FOPEN_NO_64) || (defined(__ANDROID_API__) && __ANDROID_API__ < 24)
++#if defined(__sefar__) || defined(__APPLE__) || defined(__Fuchsia__) || defined(IOAPI_NO_64) || defined(__HAIKU__) || defined(MINIZIP_FOPEN_NO_64) || (defined(__ANDROID_API__) && __ANDROID_API__ < 24)
+ /* In darwin and perhaps other BSD variants off_t is a 64 bit value, hence no need for specific 64 bit functions */
+ #define FOPEN_FUNC(filename, mode) fopen(filename, mode)
+ #define FTELLO_FUNC(stream) ftello(stream)

@@ -1,0 +1,97 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>Waits measure</title>
+<style>
+body{margin:0;font:16px system-ui,sans-serif;background:#fff;color:#111}
+p{margin:6px 12px;font-size:20px}pre{direction:ltr;text-align:left;margin:0 12px;font-size:13px}
+#stage{height:360px;overflow:hidden}#stage>*{display:block}
+</style>
+<p id="say">قياس الانتظار يبدأ… لا تلمس الجهاز نحو دقيقة</p><div id="stage"></div><pre id="out"></pre>
+<script>
+'use strict';
+// Where a page waits (docs/webgl-card-plan.md, step D-0b). The clock may
+// move in large steps, so everything is an average over many rounds.
+const stage = document.getElementById('stage'), out = document.getElementById('out'), lines = [];
+const say = t => { document.getElementById('say').textContent = t; };
+const add = t => { lines.push(t); out.textContent = lines.join('\n'); };
+const row = (name, v, more = '') => add(`${name.padEnd(34)}${v.toFixed(2).padStart(8)}  ${more}`);
+const frame = () => new Promise(requestAnimationFrame);
+const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+
+// The mean of one round of `what`, over about `span` milliseconds.
+async function rounds(what, span = 1500) {
+  await what();
+  const from = performance.now(); let n = 0, now;
+  do { await what(); n++; now = performance.now(); } while (now - from < span);
+  return [(now - from) / n, n];
+}
+// How far the clock moves at once.
+function steps() {
+  const all = []; let last = performance.now();
+  const end = last + 600;
+  while (last < end) { const now = performance.now(); if (now !== last) { all.push(now - last); last = now; } }
+  return all;
+}
+// Pictures: mean, and how many took 1, 2, 3… sixtieths of a second.
+async function pace(name, change) {
+  say('يقيس: ' + name);
+  for (let n = 0; n < 5; n++) { change(n); await frame(); }
+  const counts = {}, times = []; let last = await frame(), from = last;
+  for (let n = 5; last - from < 2500; n++) {
+    change(n); const now = await frame(), sixtieths = Math.round((now - last) / (1000 / 60));
+    counts[sixtieths] = (counts[sixtieths] || 0) + 1; times.push(now - last); last = now;
+  }
+  row(name, mean(times), 'sixtieths: ' + Object.entries(counts).map(([k, v]) => `${k}:${v}`).join(' '));
+}
+function box(w, h) {
+  const b = document.createElement('div');
+  b.style.cssText = `width:${w}px;height:${h}px`; stage.replaceChildren(b);
+  return n => { b.style.background = `rgb(${n * 7 % 200},120,180)`; };
+}
+
+async function run() {
+  add(`waits measure 1: window ${innerWidth}x${innerHeight}, processors ${navigator.hardwareConcurrency}; milliseconds`);
+  await frame();
+  const s = steps();
+  row('clock moves by (mean)', mean(s), `smallest ${Math.min(...s).toFixed(3)}, largest ${Math.max(...s).toFixed(3)}, ${s.length} steps`);
+
+  say('يقيس: المؤقتات والرسائل');
+  for (const ms of [1, 5, 12, 17, 25]) row(`timer of ${ms}`, ...await rounds(() => new Promise(r => setTimeout(r, ms))));
+  const { port1, port2 } = new MessageChannel();
+  row('message to itself', ...await rounds(() => new Promise(r => { port1.onmessage = r; port2.postMessage(0); }), 600));
+  const worker = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>postMessage(e.data)'])));
+  row('message to a thread and back', ...await rounds(() => new Promise(r => { worker.onmessage = r; worker.postMessage(0); }), 600));
+  worker.terminate();
+
+  await pace('pictures, nothing changes', () => {});
+  await pace('pictures, 16x16 changes', box(16, 16));
+  await pace('pictures, 640x360 changes', box(640, 360));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 640; canvas.height = 360; stage.replaceChildren(canvas);
+  const gl = canvas.getContext('webgl', { antialias: false });
+  if (gl) {
+    const all = new Uint8Array(640 * 360 * 4);
+    const read = (w, h) => () => { gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, all); };
+    say('يقيس: قراءة لوحة WebGL');
+    // One after the other, with no picture shown between them.
+    for (const [w, h] of [[1, 1], [64, 64], [256, 256], [640, 360]]) {
+      gl.clearColor(.2, .5, .7, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      row(`read ${w}x${h}`, ...await rounds(read(w, h), 1000));
+    }
+    // With pictures shown between them, as in the first measurement.
+    for (const [w, h] of [[1, 1], [640, 360]]) {
+      let sum = 0, n = 0; const end = performance.now() + 2000;
+      while (performance.now() < end) {
+        gl.clearColor(n % 9 / 9, .5, .7, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+        const a = performance.now(); read(w, h)(); sum += performance.now() - a; n++;
+        await frame();
+      }
+      row(`read ${w}x${h}, pictures between`, sum / n, String(n));
+    }
+    await pace('pictures, webgl 640x360 cleared', n => { gl.clearColor(n % 9 / 9, .5, .7, 1); gl.clear(gl.COLOR_BUFFER_BIT); });
+  }
+  const sent = await fetch('/result', { method: 'POST', body: lines.join('\n') + '\n' });
+  say(sent.ok ? 'انتهى، ووصلت النتيجة إلى الماك. يمكنك إغلاق الصفحة.' : 'انتهى، ولم تصل النتيجة. صوّر الشاشة.');
+}
+run().catch(e => { say('توقف القياس. صوّر الشاشة.'); add('failed: ' + e.message);
+  fetch('/result', { method: 'POST', body: lines.join('\n') + '\n' }).catch(() => {}); });
+</script></html>

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-theme="dark" data-size="normal">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Sefar OS: System Monitor</title>
+<style>
+@font-face{font-family:Readex;src:url(../basic-apps/ReadexPro.ttf);font-weight:160 700}
+:root{--deep:#0F1724;--window:#141C27;--paper:#101722;--card:#1D2532;--sel:#2E3A4C;--raised:#252F3A;--bar:#0C121Aee;--text:#EEF1F4;--soft:#C7D0D8;--muted:#8B97A2;
+ --edge:#ffffff1f;--hair:#ffffff14;--grid:#9db4d614;--accent:#3B82F6;--sys:#3CCF9F;--dock:#3a4a60b8;--glass:#1a2431f5;--danger:#E2555F;--dtext:#ffa7ae;--ok:#63dbb6;
+ --cpu:#3B82F6;--mem:#D6569F;--gpu:#3BA53A}
+[data-theme=light]{--deep:#DCE3EC;--window:#F5F7FA;--paper:#fff;--card:#fff;--sel:#D5DEEA;--raised:#E3E8EE;--bar:#E9EEF4f2;--text:#161D29;--soft:#3A4556;--muted:#5c6878;
+ --edge:#161d2926;--hair:#161d2917;--grid:#40587e17;--accent:#2f69c4;--sys:#1b7a5f;--dock:#e9eef4d9;--glass:#fffffffa;--danger:#aa2638;--dtext:#aa2638;--ok:#14664d}
+*{box-sizing:border-box;margin:0}button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:start}
+body{background:#0a0e15;font:15px/20px Readex,sans-serif;color:#EEF1F4}
+body>nav{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 12px}
+body>nav button{color:#C7D0D8;background:#1D2532;border:1px solid #ffffff1f;border-radius:10px;padding:5px 10px;font-size:14px}
+body>nav button[aria-pressed=true]{background:#3B82F6;color:#fff}body>nav i{width:14px}
+button:focus-visible{outline:2px solid #9bc3ff;outline-offset:2px}
+#fit{overflow:hidden;margin:0 auto;direction:ltr}
+#screen{width:1280px;height:800px;position:relative;overflow:hidden;transform-origin:0 0;color:var(--text);background:var(--deep) url(../basic-apps/wall-dark.jpg) center/cover}
+[data-theme=light] #screen{background-image:url(../basic-apps/wall-light.jpg)}
+.top{position:absolute;inset:0 0 auto;height:40px;background:var(--bar);display:flex;align-items:center;gap:26px;padding:0 20px;border-bottom:1px solid var(--hair)}.top b{font-weight:600}.top i{flex:1}
+.dock{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);display:flex;gap:16px;padding:8px 12px;background:var(--dock);border:1px solid var(--edge);border-radius:20px}
+.dock span{position:relative}.dock img{width:44px;height:44px;display:block}.dock .on::after{content:"";position:absolute;bottom:-6px;left:20px;width:4px;height:4px;border-radius:2px;background:var(--sys)}
+.win{container:win/size;position:absolute;left:100px;top:52px;width:1080px;height:656px;display:flex;flex-direction:column;background:var(--window);border:1px solid var(--edge);border-radius:16px;overflow:hidden;box-shadow:0 14px 44px #060a1066}
+[data-size=half] .win{left:640px;top:40px;width:640px;height:760px;border-radius:0}[data-size=small] .win{left:440px;top:60px;width:400px;height:640px}[data-size=half] .dock{display:none}
+.bar{height:46px;flex:none;display:flex;align-items:center;justify-content:center;gap:9px;position:relative;font-weight:600}.bar img{width:20px;height:20px}
+.bar .c{position:absolute;left:12px;display:flex;gap:8px}.bar .c span{width:20px;height:20px;border-radius:6px;border:1px solid var(--edge);background:var(--raised)}
+.sys{font-size:12px;font-weight:500;color:var(--sys);background:color-mix(in srgb,var(--sys) 16%,transparent);border-radius:9px;padding:0 9px}
+.tabs{display:flex;gap:26px;padding:0 20px;flex:none;border-bottom:1px solid var(--hair);height:42px}
+.tabs button{color:var(--muted);font-weight:600;border-bottom:2px solid transparent;white-space:nowrap}.tabs .on{color:var(--text);border-color:var(--accent)}
+.body{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+small{font-size:12px;line-height:16px;color:var(--muted)}bdi{unicode-bidi:isolate}
+h2{font-size:24px;line-height:32px;font-weight:600}.n{font-variant-numeric:tabular-nums}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none}
+.say{display:flex;align-items:baseline;gap:12px;padding:16px 20px 12px;white-space:nowrap}.say b{font-size:19px;line-height:26px;font-weight:600}.say span{color:var(--soft);overflow:hidden;text-overflow:ellipsis}
+/* the paper: edge to edge, no card */
+.paper{position:relative;flex:1;min-height:0;background:var(--paper);border-block:1px solid var(--hair);display:flex;flex-direction:column}
+.keys{display:flex;gap:44px;padding:14px 20px 0;position:relative;z-index:1}.keys button,.keys>div{display:block;padding:0}
+.keys p{display:flex;align-items:center;gap:7px;color:var(--soft);white-space:nowrap}.keys small{display:block;white-space:nowrap}
+.off{color:var(--muted)}.off h2{color:var(--muted)}
+.plot{flex:1;min-height:0;position:relative;direction:ltr}.plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.plot .ax{position:absolute;font-size:12px;color:var(--muted);line-height:16px}
+.tip{position:absolute;pointer-events:none;background:var(--glass);border:1px solid var(--edge);border-radius:10px;padding:7px 11px;font-size:12px;line-height:19px;white-space:nowrap;display:none;box-shadow:0 6px 20px #060a1055}
+.strip{display:flex;flex:none;border-bottom:1px solid var(--hair)}.strip>*{flex:1;min-width:0;padding:12px 20px;border-inline-start:1px solid var(--hair)}.strip>*:first-child{border:0}
+.strip p{display:flex;justify-content:space-between;gap:10px;font-weight:600;white-space:nowrap}.strip p small{font-weight:400;line-height:20px}
+.spark{display:block;width:100%;height:30px;margin-top:6px;direction:ltr}
+.most{flex:none;padding:12px 12px 12px}.most>small{padding:0 8px;display:block}
+.row{display:grid;grid-template-columns:28px minmax(0,1.1fr) minmax(0,1.3fr) 60px 84px;gap:14px;align-items:center;height:40px;padding:0 8px;border-radius:10px;width:100%}
+.row img{width:28px;height:28px;border-radius:7px}.row>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-block:5px}.row .r{text-align:end}.row svg{height:26px;width:100%;direction:ltr}
+.row.on{background:var(--sel)}.head{height:28px}
+.lock{color:var(--muted);font-size:12px;margin-inline-start:8px}
+/* programs */
+.split{flex:1;display:flex;min-height:0}.list{flex:1;min-width:0;padding:10px 12px;overflow:hidden}.side{width:312px;flex:none;border-inline-start:1px solid var(--hair);background:var(--paper);padding:18px;display:flex;flex-direction:column;gap:12px}
+.find{height:36px;border-radius:10px;background:var(--card);border:1px solid var(--hair);color:var(--muted);padding:7px 14px;margin:0 8px 8px}
+.who{display:flex;gap:12px;align-items:center}.who img{width:44px;height:44px}.who b{font-size:19px;line-height:24px;font-weight:600;display:block}
+.two{display:flex;gap:28px}.perm{display:flex;flex-direction:column}.perm p{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--hair);white-space:nowrap}.perm p span:last-child{color:var(--soft)}.yes{color:var(--ok)!important}.no{color:var(--dtext)!important}
+.btn{height:36px;border-radius:10px;padding:0 16px;background:var(--raised);border:1px solid var(--edge);text-align:center;white-space:nowrap;font-weight:600}.btn.d{color:var(--dtext)}.btn.red{background:#b93440;color:#fff;border:0}.btn.p{background:#2f6fdb;color:#fff;border:0}
+.ask{position:absolute;inset:0;background:#060a1099;display:grid;place-items:center;z-index:5}.ask>div{width:min(400px,92%);background:var(--window);border:1px solid var(--edge);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:10px}.ask .two{gap:10px;justify-content:flex-end;margin-top:8px}
+/* details */
+.pick{display:flex;gap:6px;padding:12px 16px;flex:none}.pick button{height:32px;padding:0 13px;border-radius:9px;color:var(--soft);display:flex;align-items:center;gap:8px;white-space:nowrap}.pick .on{background:var(--sel);color:var(--text)}
+.facts{display:grid;grid-template-columns:repeat(4,1fr);flex:none;padding:6px 20px 14px;column-gap:24px}.facts div{padding:9px 0;min-width:0}.facts b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.none{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--paper);border-block:1px solid var(--hair);text-align:center;padding:20px}.none p{max-width:470px;color:var(--soft);line-height:24px}.none svg{width:min(420px,80%);height:60px;direction:ltr}
+@container win (max-width:760px){.say span{display:none}.side{display:none}.facts{grid-template-columns:repeat(2,1fr)}.keys{gap:30px}.strip>*{padding:12px 14px}}
+@container win (max-width:460px){.keys{gap:18px;padding:12px 14px 0}.keys small,.row .sp,.strip small{display:none}.row{grid-template-columns:28px minmax(0,1fr) 50px 74px;gap:10px}.tabs{padding:0 14px;gap:20px}.say{padding:12px 14px 10px}.pick{padding:10px 8px;gap:0}.pick button{padding:0 9px}.pick .dot{display:none}.facts{padding:4px 14px 10px}.bar{padding-left:80px}}
+</style>
+<nav id="nav"></nav><div id="fit"><div id="screen"></div></div>
+<script>
+const Q=new URLSearchParams(location.search),st={view:'now',res:'gpu',gpu:'on',theme:'dark',lang:'ar',size:'normal',sel:1,ask:'',still:''};for(const k in st)if(Q.has(k))st[k]=Q.get(k);
+const T=(e,a)=>st.lang=='ar'?a:e,$=s=>document.querySelector(s);
+// Example figures only: a seeded walk, so every picture is the same.
+let seed=7;const R=()=>(seed=(seed*16807)%2147483647)/2147483647;
+function walk(base,sw,beats=[]){let v=base,o=[];for(let i=0;i<60;i++){v+=(base-v)*.25+(R()-.5)*sw;o.push(v)}for(const[p,h]of beats)for(let k=-3;k<4;k++)if(o[p+k]!=null)o[p+k]+=h*[.15,.45,.9,1,.7,.35,.12][k+3];return o.map(x=>Math.max(1,Math.min(98,x)))}
+const D={cpu:walk(26,13,[[14,44],[37,30],[50,22]]),mem:walk(53,2.4,[[38,5]]),gpu:walk(12,7,[[16,24],[39,32],[51,12]]),disk:walk(9,8,[[13,60],[40,28]]),net:walk(14,14,[[17,48],[44,38]]),bat:Array.from({length:60},(_,i)=>90-i*.2)};
+const last=a=>Math.round(a[a.length-1]);
+const line=(a,w,h,p=0,max=100)=>a.map((v,i)=>`${i?'L':'M'}${(i/(a.length-1)*w).toFixed(1)} ${(h-p-(h-2*p)*v/max).toFixed(1)}`).join('');
+const spark=(a,c,cls='spark',top=Math.max(...a)*1.05)=>`<svg class="${cls}" viewBox="0 0 200 30" preserveAspectRatio="none" aria-hidden="true"><path d="${line(a,200,30,3,top)}" fill="none" stroke="${c}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`;
+function plot(keys){let g='',d='',H=100;for(let i=1;i<24;i++)g+=`<path d="M${i*1000/24} 0V100" stroke="var(--grid)" vector-effect="non-scaling-stroke"/>`;for(const y of[0,25,50,75,100])g+=`<path d="M0 ${y}H1000" stroke="var(--${y==100?'hair':'grid'})" vector-effect="non-scaling-stroke"/>`;
+ for(const k of keys){const p=line(D[k],1000,H);if(keys.length==1)d+=`<path d="${p}L1000 100L0 100Z" fill="var(--${k})" opacity=".13"/>`;d+=`<path d="${p}" fill="none" stroke="var(--${k})" stroke-width="7" opacity=".16" vector-effect="non-scaling-stroke" stroke-linejoin="round"/><path d="${p}" fill="none" stroke="var(--${k})" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`}
+ return `<div class="plot" data-k="${keys}" style="margin:14px 62px 26px 20px"><svg viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="${T('Last minute, percent','آخر دقيقة، بالمئة')}">${g}${d}</svg>${keys.map(k=>`<i class="dot" style="position:absolute;left:calc(100% - 5px);top:calc(${100-D[k][59]}% - 5px);width:10px;height:10px;background:var(--${k});border:2px solid var(--paper)"></i>`).join('')}
+ ${[100,50,0].map(y=>`<span class="ax" style="left:calc(100% + 14px);top:calc(${100-y}% - 8px)">${y}%</span>`).join('')}<span class="ax" style="left:0;bottom:-21px">${T('a minute ago','قبل دقيقة')}</span><span class="ax" style="right:0;bottom:-21px">${T('now','الآن')}</span><i class="cross" style="position:absolute;top:0;bottom:0;width:1px;background:var(--muted);display:none"></i><div class="tip"></div></div>`}
+const ico=n=>({cal:'../basic-apps/calculator.svg',img:'../basic-apps/images.svg',ed:'../basic-apps/editor.svg',mon:'icon-1.svg'}[n]||`../color-icons/${n}.svg`);
+const P=[['browser','Sefar Browser','متصفح سفار',14,'1.4 GB',walk(40,30,[[14,50],[38,40]])],['img','Images','عرض الصور',6,'212 MB',walk(20,22,[[37,60]])],['files','Files','الملفات',3,'48 MB',walk(12,14,[[50,40]])],['assistant','Assistant','المساعد',2,'96 MB',walk(10,10,[[25,40]])],['terminal','Terminal','الطرفية',1,'22 MB',walk(6,8)],['cal','Calculator','الآلة الحاسبة',0,'9 MB',walk(3,3)],['sound','Sound service','خدمة الصوت',1,'14 MB',walk(8,3),1],['display','Card driver','تعريف كرت الشاشة',1,'31 MB',walk(9,8),1],['launcher','Desktop','سطح المكتب',4,'180 MB',walk(20,10,[[16,30]]),1]];
+// One scale for every program, so an idle one looks idle.
+for(const p of P){const e=p[5].reduce((a,b)=>a+b)/60;p[5]=p[5].map(v=>v*Math.max(p[3],.3)/e);p[5][59]=p[3]}
+const PTOP=Math.max(...P.flatMap(p=>p[5]))*1.05;
+const row=(p,i,pick)=>`<button class="row ${pick&&st.sel==i?'on':''}" data-row="${i}"><img src="${ico(p[0])}" alt=""><span>${T(p[1],p[2])}${p[6]?`<span class="lock">${T('system','نظام')}</span>`:''}</span><span class="sp">${spark(p[5],'var(--cpu)','',PTOP)}</span><span class="r n">${p[3]}%</span><span class="r n"><bdi>${p[4]}</bdi></span></button>`;
+const NM={cpu:['Processor','المعالج'],mem:['Memory','الذاكرة'],gpu:['Graphics card','كرت الشاشة'],disk:['Disk','القرص'],net:['Network','الشبكة']};
+const nm=k=>T(...NM[k]);
+const gsay=()=>({on:last(D.gpu)+'%',mute:'—',none:'—'}[st.gpu]);
+function now(){const gw={on:'Intel HD 4000',mute:T('Its driver does not measure this','تعريفه لا يقيس هذا'),none:T('No driver installed','التعريف غير مثبّت')}[st.gpu];
+ const key=(k,v,w,off)=>`<button data-res="${k}" class="${off?'off':''}"><p><i class="dot" style="background:${off?'var(--muted)':`var(--${k})`}"></i>${nm(k)}</p><h2 class="n"><bdi>${v}</bdi></h2><small><bdi>${w}</bdi></small></button>`;
+ return `<div class="say"><b>${T('Your computer is at ease','جهازك مرتاح')}</b><span>${T('Sefar Browser is using it the most','متصفح سفار هو الأكثر استعمالًا الآن')}</span></div>
+ <div class="paper"><div class="keys">${key('cpu',last(D.cpu)+'%',T('4 threads','4 خيوط معالجة'))}${key('mem',last(D.mem)+'%','4.2 / 8 GB')}${key('gpu',gsay(),gw,st.gpu!='on')}</div>${plot(st.gpu=='on'?['cpu','mem','gpu']:['cpu','mem'])}</div>
+ <div class="strip"><button data-res="disk"><p>${nm('disk')}<small><bdi>186 GB</bdi> ${T('free','حرة')}</small></p>${spark(D.disk,'var(--soft)')}</button><button data-res="net"><p>${nm('net')}<small>${T('Connected · Wi-Fi','متصل · Wi-Fi')}</small></p>${spark(D.net,'var(--soft)')}</button><div><p>${T('Battery','البطارية')} <span class="n">78%</span></p><div style="height:6px;border-radius:3px;background:var(--sel);margin-top:18px"><div style="height:6px;width:78%;border-radius:3px;background:var(--ok)"></div></div></div></div>
+ <div class="most"><small>${T('Using the most now','الأكثر استعمالًا الآن')}</small>${P.slice(0,3).map((p,i)=>row(p,i)).join('')}</div>`}
+function programs(){const p=P[st.sel];return `<div class="split"><div class="list"><div class="find">${T('Search programs','ابحث عن برنامج')}</div><div class="row head"><small></small><small>${T('Program','البرنامج')}</small><small class="sp">${T('Last minute','آخر دقيقة')}</small><small class="r">${T('Processor','المعالج')}</small><small class="r">${T('Memory','الذاكرة')}</small></div>${P.map((p,i)=>row(p,i,1)).join('')}</div>
+ <div class="side"><div class="who"><img src="${ico(p[0])}" alt=""><div><b>${T(p[1],p[2])}</b><small>${p[6]?T('Part of the system','جزء من النظام'):T('Opened by you','فتحته أنت')}</small></div></div>${spark(p[5],'var(--cpu)','spark',PTOP).replace('class="spark"','class="spark" style="height:64px"')}
+ <div class="two"><div><small>${T('Processor','المعالج')}</small><h2 class="n">${p[3]}%</h2></div><div><small>${T('Memory','الذاكرة')}</small><h2 class="n"><bdi>${p[4]}</bdi></h2></div></div>
+ ${p[6]?"":`<div class="perm"><small style="padding-bottom:6px">${T('What it may do','ما يُسمح له به')}</small><p><span>${T('Files','الملفات')}</span><span>${T('Only what you opened','ما فتحته أنت فقط')}</span></p><p><span>${T('Network','الشبكة')}</span><span class="${st.sel==0?'yes':'no'}">${st.sel==0?T('Allowed','مسموحة'):T('Refused','ممنوعة')}</span></p><p><span>${T('Microphone','الميكروفون')}</span><span>${T('Never asked','لم يطلبه')}</span></p></div>`}
+ <div style="flex:1"></div>${p[6]?`<small>${T('The system needs it, so it cannot be ended here.','النظام يحتاجه، فلا يمكن إنهاؤه من هنا.')}</small>`:`<button class="btn d" data-ask="1">${T('End program…','إنهاء البرنامج…')}</button>`}</div></div>
+ ${st.ask?`<div class="ask"><div><b style="font-size:19px;line-height:26px">${T(`End ${p[1]}?`,`إنهاء «${p[2]}»؟`)}</b><p style="color:var(--soft);line-height:24px">${T('It closes at once. Anything you did not save in it is lost.','يُغلق فورًا، ويضيع كل ما لم تحفظه فيه.')}</p><div class="two"><button class="btn" data-ask="">${T('Cancel','إلغاء')}</button><button class="btn red" data-ask="">${T('End program','إنهاء البرنامج')}</button></div></div></div>`:''}`}
+const fact=(k,v)=>`<div><small>${k}</small><b><bdi>${v}</bdi></b></div>`;
+function details(){const k=st.res,pick=`<div class="pick">${Object.keys(NM).map(x=>`<button data-res="${x}" class="${x==k?'on':''}">${D[x]&&['cpu','mem','gpu'].includes(x)?`<i class="dot" style="background:var(--${x})"></i>`:''}${nm(x)}</button>`).join('')}</div>`;
+ const F={cpu:[[T('Model','النوع'),'Intel Core i5-3317U'],[T('Threads of the processor','خيوط المعالجة'),4],[T('Running for','يعمل منذ'),'1:35'],[T('Programs','البرامج'),41]],mem:[[T('Installed','المركّبة'),'8 GB'],[T('Used','المستعملة'),'4.2 GB'],[T('Free','الحرة'),'3.8 GB'],[T('Files kept ready','ملفات جاهزة للسرعة'),'640 MB']],
+ gpu:[[T('Card','الكرت'),st.gpu=='mute'?'Intel UHD 630':'Intel HD Graphics 4000'],[T('Driver','التعريف'),st.gpu=='mute'?'intel-gen9 0.4.0':'intel-gen7 0.10.2'],[T('Picture','الصورة'),st.gpu=='mute'?'1920 × 1080':'1366 × 768'],[T('Programs drawing with it','برامج ترسم به'),st.gpu=='mute'?0:2]],
+ disk:[[T('Size','الحجم'),'238 GB'],[T('Free','الحرة'),'186 GB'],[T('Reading','القراءة'),'1.2 MB/s'],[T('Writing','الكتابة'),'0.3 MB/s']],net:[[T('Address','العنوان'),'192.168.1.20'],[T('Received','المستقبَلة'),T('84 packets/s','84 حزمة/ث')],[T('Sent','المرسلة'),T('31 packets/s','31 حزمة/ث')],[T('Lost','المفقودة'),0]]}[k];
+ if(k=='gpu'&&st.gpu!='on'){const none=st.gpu=='none';return pick+`<div class="none"><svg viewBox="0 0 420 60"><path d="M0 30H420" stroke="var(--muted)" stroke-width="2" stroke-dasharray="3 9" stroke-linecap="round"/></svg><b style="font-size:19px;line-height:26px">${none?T('No driver for this card','لا تعريف لهذا الكرت'):T('This driver does not measure use','هذا التعريف لا يقيس الاستهلاك')}</b><p>${none?T('The picture works without it, but the processor does all the drawing. Install the driver and its use shows here.','الصورة تعمل دونه، لكن المعالج يرسم كل شيء وحده. ثبّت التعريف ليظهر استهلاك الكرت هنا.'):T('The card works. A newer driver that measures its use will fill this page.','الكرت يعمل. وعندما يصدر تعريف يقيس الاستهلاك يظهر الرسم هنا.')}</p>${none?`<button class="btn p">${T('Choose a driver file…','اختر ملف التعريف…')}</button>`:''}</div><div class="facts">${none?fact(T('Card','الكرت'),'Intel 8086:0166')+fact(T('Driver','التعريف'),T('None','لا يوجد'))+fact(T('Picture','الصورة'),'1366 × 768')+fact(T('Drawing done by','من يرسم'),T('Processor','المعالج')):F.map(f=>fact(...f)).join('')}</div>`}
+ const pc=['cpu','mem','gpu'].includes(k);
+ if(!pc)return pick+`<div class="paper"><div class="keys"><div><p>${k=='disk'?T('Reading and writing','القراءة والكتابة'):T('Received and sent','المستقبَل والمرسل')}</p><h2 class="n"><bdi>${k=='disk'?'1.5 MB/s':T('115 packets/s','115 حزمة/ث')}</bdi></h2></div></div><div class="plot" style="margin:14px 20px 26px">${spark(D[k],'var(--soft)').replace('class="spark"','')}<span class="ax" style="left:0;bottom:-21px">${T('a minute ago','قبل دقيقة')}</span><span class="ax" style="right:0;bottom:-21px">${T('now','الآن')}</span></div></div><div class="facts">${F.map(f=>fact(...f)).join('')}</div>`;
+ return pick+`<div class="paper"><div class="keys"><div><p>${T('In use now','المستعمل الآن')}</p><h2 class="n">${last(D[k])}%</h2></div><div><p>${T('Highest in the minute','الأعلى في الدقيقة')}</p><h2 class="n">${Math.round(Math.max(...D[k]))}%</h2></div></div>${plot([k])}</div><div class="facts">${F.map(f=>fact(...f)).join('')}</div>`}
+function draw(){const h=document.documentElement;h.lang=st.lang;h.dir=st.lang=='ar'?'rtl':'ltr';h.dataset.theme=st.theme;h.dataset.size=st.size;const dir=h.dir;
+ const B=(k,v,t)=>`<button data-set="${k}:${v}" aria-pressed="${st[k]==v}">${t}</button>`;
+ $('#nav').innerHTML=B('lang','ar','عربي')+B('lang','en','English')+'<i></i>'+B('theme','dark',T('Dark','داكن'))+B('theme','light',T('Light','فاتح'))+'<i></i>'+B('size','normal',T('Window','نافذة'))+B('size','half',T('Half screen','نصف الشاشة'))+B('size','small',T('Small','صغيرة'))+'<i></i>'+B('gpu','on',T('Driver installed','التعريف مثبّت'))+B('gpu','mute',T('Driver without a meter','تعريف لا يقيس'))+B('gpu','none',T('No driver','بلا تعريف'));
+ $('#screen').innerHTML=`<div class="top" dir="${dir}"><b>${T('System Monitor','مراقب النظام')}</b><i></i><span class="n"><bdi>78%</bdi></span><span class="n">15:20</span></div><div class="win"><div class="bar" dir="${dir}"><div class="c"><span></span><span></span><span></span></div><img src="icon-1.svg" alt="">${T('System Monitor','مراقب النظام')}<span class="sys">${T('SYSTEM','النظام')}</span></div><div class="tabs" dir="${dir}">${[['now','Now','الآن'],['programs','Programs','البرامج'],['details','Details','التفاصيل']].map(t=>`<button data-set="view:${t[0]}" class="${st.view==t[0]?'on':''}">${T(t[1],t[2])}</button>`).join('')}</div><div class="body" dir="${dir}">${{now,programs,details}[st.view]()}</div></div><div class="dock">${['files','browser','terminal','settings','mon','assistant'].map(n=>`<span class="${n=='mon'?'on':''}"><img src="${ico(n)}" alt=""></span>`).join('')}</div>`;fit()}
+function fit(){const s=Math.min(1,innerWidth/1280);$('#screen').style.transform=`scale(${s})`;$('#fit').style.width=1280*s+'px';$('#fit').style.height=800*s+'px'}
+addEventListener('resize',fit);
+addEventListener('click',e=>{const b=e.target.closest('[data-set],[data-res],[data-row],[data-ask]');if(!b)return;const d=b.dataset;if(d.set){const[k,v]=d.set.split(':');st[k]=v;if(k=='view')st.ask=''}else if(d.res){st.view='details';st.res=d.res}else if(d.row!=null){st.view='programs';st.sel=+d.row;st.ask=''}else st.ask=d.ask;draw()});
+addEventListener('mousemove',e=>{const p=e.target.closest&&e.target.closest('.plot[data-k]');document.querySelectorAll('.tip,.cross').forEach(x=>{if(!p||!p.contains(x))x.style.display='none'});if(!p)return;const r=p.getBoundingClientRect(),f=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),i=Math.round(f*59),t=p.querySelector('.tip'),c=p.querySelector('.cross');c.style.cssText+=`;display:block;left:${i/59*100}%`;t.style.cssText+=`;display:block;top:6px;${f<.6?`left:calc(${i/59*100}% + 12px);right:auto`:`right:calc(${100-i/59*100}% + 12px);left:auto`}`;t.dir=document.documentElement.dir;t.innerHTML=(i==59?T('now','الآن'):T(`${59-i} s ago`,`قبل ${59-i} ث`))+p.dataset.k.split(',').map(k=>`<br><i class="dot" style="background:var(--${k})"></i> ${nm(k)} <b class="n">${Math.round(D[k][i])}%</b>`).join('')});
+draw();if(!st.still)setInterval(()=>{if(document.querySelector('.plot:hover')||st.ask)return;const n={cpu:[26,16],mem:[53,2.4],gpu:[13,9],disk:[10,14],net:[16,18]};for(const k in n){const a=D[k];let v=a[59]+(n[k][0]-a[59])*.25+(Math.random()-.5)*n[k][1]+(Math.random()>.94&&k!='mem'?34:0);a.push(Math.max(1,Math.min(96,v)));a.shift()}draw()},1000);
+</script>

@@ -1,0 +1,9 @@
+# The cube, as Sefar OS sees it. Read by ssdk and by the system.
+[app]
+id = "org.sefar.cube"
+name = "3D Cube"
+name_ar = "مكعب ثلاثي الأبعاد"
+version = "0.7.0"
+developer = "Sefar OS"
+# What the app may use besides its own window: nothing.
+permissions = []

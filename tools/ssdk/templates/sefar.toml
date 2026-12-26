@@ -1,0 +1,11 @@
+# This app, as Sefar OS sees it. Read by ssdk and by the system.
+[app]
+# Unique to the app: the reverse of a domain name of yours, then its name.
+id = "@ID@"
+name = "@TITLE@"
+# The name when the desktop is in Arabic (`name` if left out):
+# name_ar = "الاسم بالعربية"
+version = "0.1.0"
+developer = "Your name"
+# What the app may use besides its own window: nothing yet.
+permissions = []

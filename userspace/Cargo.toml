@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["libsefar", "gui", "init", "sh", "hello", "upper", "fault", "desktop", "guitest", "ping", "ifconfig", "host", "http", "nc", "sbtest", "fuzz", "ai", "httpd", "login", "passwd", "aslr", "p3test", "install", "edit", "agent", "timesync", "lspci", "wifi", "wltest", "apt", "report", "firefox", "sdk", "sdkdemo", "app", "gfx", "audio", "editor", "images", "calculator", "filejob"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+
+# Drawing is what a person waits for: for speed, not for size.
+[profile.release.package.gui]
+opt-level = 3

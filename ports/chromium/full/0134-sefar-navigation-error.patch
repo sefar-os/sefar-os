@@ -1,0 +1,61 @@
+--- a/headless/lib/renderer/headless_content_renderer_client.h
++++ b/headless/lib/renderer/headless_content_renderer_client.h
+@@ -20,6 +20,13 @@
+ 
+   ~HeadlessContentRendererClient() override;
+ 
++  void PrepareErrorPage(
++      content::RenderFrame* render_frame,
++      const blink::WebURLError& error,
++      const std::string& http_method,
++      content::mojom::AlternativeErrorPageOverrideInfoPtr alternative_error_page_info,
++      std::string* error_html) override;
++
+  private:
+   // content::ContentRendererClient overrides.
+   bool IsDecoderSupportedVideoType(const media::VideoType& type) override;
+--- a/headless/lib/renderer/headless_content_renderer_client.cc
++++ b/headless/lib/renderer/headless_content_renderer_client.cc
+@@ -14,7 +14,9 @@
+ #include "headless/lib/common/headless_features.h"
+ #include "headless/public/switches.h"
+ #include "media/base/video_codecs.h"
++#include "net/base/net_errors.h"
+ #include "printing/buildflags/buildflags.h"
++#include "third_party/blink/public/platform/web_url_error.h"
+ #include "third_party/blink/public/platform/url_loader_throttle_provider.h"
+ #include "third_party/blink/public/web/modules/credentialmanagement/throttle_helper.h"
+ 
+@@ -104,6 +106,32 @@
+ 
+ HeadlessContentRendererClient::~HeadlessContentRendererClient() = default;
+ 
++void HeadlessContentRendererClient::PrepareErrorPage(
++    content::RenderFrame* render_frame,
++    const blink::WebURLError& error,
++    const std::string& http_method,
++    content::mojom::AlternativeErrorPageOverrideInfoPtr alternative_error_page_info,
++    std::string* error_html) {
++  if (!error_html)
++    return;
++  // Never interpolate a URL or server-provided text into the error document.
++  const bool certificate = net::IsCertificateError(error.reason());
++  *error_html = R"HTML(<!doctype html><meta charset=utf-8>
++<title>Connection failed</title>
++<style>:root{color-scheme:light dark;background:light-dark(#f5f7fa,#141c27)}body{background:light-dark(white,#1d2532);color:light-dark(#161d29,#eef1f4);font:18px/1.6 sans-serif;
++max-width:34em;margin:12vh auto;padding:2em;border-radius:18px;border:1px solid #8193ad35}strong{color:light-dark(#245fbc,#9bc3ff)}
++h1{font-size:1.65em}small{color:light-dark(#475566,#c7d0d8)}</style>
++<strong>Sefar Browser</strong>)HTML";
++  *error_html += certificate
++      ? "<h1>Certificate verification failed</h1>"
++        "<p>Sefar blocked this connection. Check the system date and "
++        "the website address before trying again.</p>"
++      : "<h1>This page could not be loaded</h1>"
++        "<p>Check the address and network connection, then reload the page.</p>";
++  *error_html += "<small>Network error " + std::to_string(error.reason()) +
++                 "</small>";
++}
++
+ void HeadlessContentRendererClient::RenderFrameCreated(
+     content::RenderFrame* render_frame) {
+ #if BUILDFLAG(ENABLE_PRINTING)

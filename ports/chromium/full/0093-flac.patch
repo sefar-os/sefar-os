@@ -1,0 +1,24 @@
+--- a/third_party/flac/BUILD.gn
++++ b/third_party/flac/BUILD.gn
+@@ -122,6 +122,9 @@
+     "PACKAGE_VERSION=\"1.4.2\"",
+     "HAVE_LROUND",
+   ]
++  if (is_sefar) {
++    defines += [ "_POSIX_C_SOURCE=200809L" ]
++  }
+ 
+   if (is_win) {
+     sources += [
+--- a/third_party/flac/src/libFLAC/metadata_object.c
++++ b/third_party/flac/src/libFLAC/metadata_object.c
+@@ -43,6 +43,9 @@
+ #include "FLAC/assert.h"
+ #include "share/alloc.h"
+ #include "share/compat.h"
++#if defined(__sefar__)
++#include <strings.h>
++#endif
+ 
+ /* Alias the first (in share/alloc.h) to the second (in src/libFLAC/memory.c). */
+ #define safe_malloc_mul_2op_ safe_malloc_mul_2op_p

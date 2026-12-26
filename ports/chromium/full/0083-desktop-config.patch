@@ -1,0 +1,69 @@
+--- a/gpu/config/gpu_test_config.h
++++ b/gpu/config/gpu_test_config.h
+@@ -50,6 +50,7 @@
+     kOsAndroid = 1 << 27,
+     kOsFuchsia = 1 << 28,
+     kOsIOS = 1 << 29,
++    kOsSefar = 1 << 30,
+     // If we run out of bits, please retire older OS versions, like WinXP,
+     // MacLion, etc., for which we no longer have bots.
+   };
+--- a/gpu/config/gpu_test_config.cc
++++ b/gpu/config/gpu_test_config.cc
+@@ -83,6 +83,8 @@
+   return GPUTestConfig::kOsUnknown;
+ #elif BUILDFLAG(IS_ANDROID)
+   return GPUTestConfig::kOsAndroid;
++#elif BUILDFLAG(IS_SEFAR)
++  return GPUTestConfig::kOsSefar;
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return GPUTestConfig::kOsFuchsia;
+ #elif BUILDFLAG(IS_IOS)
+@@ -107,7 +109,7 @@
+ 
+ void GPUTestConfig::set_os(int32_t os) {
+   DCHECK_EQ(0, os & ~(kOsAndroid | kOsWin | kOsMac | kOsLinux | kOsChromeOS |
+-                      kOsFuchsia | kOsIOS));
++                      kOsFuchsia | kOsIOS | kOsSefar));
+   os_ = os;
+ }
+ 
+@@ -229,6 +231,7 @@
+     case kOsAndroid:
+     case kOsFuchsia:
+     case kOsIOS:
++    case kOsSefar:
+       break;
+     default:
+       return false;
+--- a/ui/base/clipboard/clipboard_constants.h
++++ b/ui/base/clipboard/clipboard_constants.h
+@@ -46,7 +46,8 @@
+ 
+ // ----- LINUX & CHROMEOS & FUCHSIA MIME TYPES -----
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_SEFAR)
+ inline constexpr char kMimeTypeLinuxUtf8String[] = "UTF8_STRING";
+ inline constexpr char kMimeTypeLinuxString[] = "STRING";
+ inline constexpr char kMimeTypeLinuxText[] = "TEXT";
+@@ -64,7 +65,7 @@
+         // BUILDFLAG(IS_FUCHSIA)
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
+-    BUILDFLAG(IS_ANDROID)
++    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_SEFAR)
+ inline constexpr char kMimeTypeSourceUrl[] = "chromium/x-source-url";
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
+         // BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_ANDROID)
+--- a/tools/variations/fieldtrial_to_struct.py
++++ b/tools/variations/fieldtrial_to_struct.py
+@@ -31,6 +31,7 @@
+   'ios',
+   'linux',
+   'mac',
++  'sefar',
+   'windows',
+ ]
+ 

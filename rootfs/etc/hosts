@@ -1,0 +1,4 @@
+# Names for this machine, read by Linux programs (musl). "sefar" was the
+# name until 0.59: a /disk/system.cfg copied then may still give it.
+127.0.0.1	localhost sefar sefar
+::1	localhost

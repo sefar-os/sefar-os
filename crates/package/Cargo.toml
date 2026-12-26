@@ -1,0 +1,15 @@
+[package]
+name = "sefar-package"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "The .sr app file of Sefar OS: packed and signed by ssdk, opened and checked by the system (no_std + alloc)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tls = { path = "../tls" }
+
+[profile.test]
+opt-level = 2

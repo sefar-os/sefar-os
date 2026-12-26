@@ -1,0 +1,23 @@
+# @TITLE@: an app for Sefar OS. Its id, name and version are in sefar.toml;
+# `ssdk build` builds it.
+[package]
+name = "@NAME@"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "@NAME@"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The SDK, through the link ssdk keeps to its SDK folder.
+sefar-sdk = { path = ".sefar-sdk/sdk" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"

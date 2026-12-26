@@ -1,0 +1,79 @@
+--- a/ui/ozone/BUILD.gn
++++ b/ui/ozone/BUILD.gn
+@@ -36,6 +36,9 @@
+ 
+ if (ozone_platform_headless) {
+   ozone_platforms += [ "headless" ]
++  if (is_sefar) {
++    ozone_platforms += [ "sefar" ]
++  }
+   ozone_platform_deps += [ "platform/headless" ]
+   ozone_platform_test_deps += [ "platform/headless:headless_unittests" ]
+ }
+--- a/ui/ozone/platform/headless/BUILD.gn
++++ b/ui/ozone/platform/headless/BUILD.gn
+@@ -21,6 +21,15 @@
+     "ozone_platform_headless.cc",
+     "ozone_platform_headless.h",
+   ]
++
++  if (is_sefar) {
++    sources += [
++      "../sefar/sefar_display.cc",
++      "../sefar/sefar_display.h",
++      "../sefar/sefar_ozone.cc",
++      "../sefar/sefar_ozone.h",
++    ]
++  }
+ 
+   defines = [ "OZONE_IMPLEMENTATION" ]
+ 
+--- a/ui/ozone/platform/headless/ozone_platform_headless.cc
++++ b/ui/ozone/platform/headless/ozone_platform_headless.cc
+@@ -10,6 +10,10 @@
+ #include "base/files/file_path.h"
+ #include "base/no_destructor.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_SEFAR)
++#include "ui/ozone/platform/headless/client_native_pixmap_factory_headless.h"
++#include "ui/ozone/platform/sefar/sefar_ozone.h"
++#endif
+ #include "build/chromecast_buildflags.h"
+ #include "ui/base/cursor/cursor_factory.h"
+ #include "ui/base/ime/input_method_minimal.h"
+@@ -156,6 +160,35 @@
+ 
+ }  // namespace
+ 
++#if BUILDFLAG(IS_SEFAR)
++// Share Aura, screen and input method support with the offscreen backend.
++// The displayed backend owns a real xdg_toplevel and software surface.
++class OzonePlatformSefar final : public OzonePlatformHeadlessImpl {
++ public:
++  OzonePlatformSefar() : OzonePlatformHeadlessImpl(base::FilePath()) {}
++  std::unique_ptr<PlatformWindow> CreatePlatformWindow(
++      PlatformWindowDelegate* delegate,
++      PlatformWindowInitProperties properties) override {
++    return sefar::MakeWindow(delegate, GetHeadlessWindowManager(),
++                             properties.bounds);
++  }
++  SurfaceFactoryOzone* GetSurfaceFactoryOzone() override {
++    return factory_.get();
++  }
++
++ private:
++  std::unique_ptr<HeadlessSurfaceFactory> factory_ = sefar::MakeFactory();
++};
++
++OzonePlatform* CreateOzonePlatformSefar() {
++  return new OzonePlatformSefar();
++}
++
++gfx::ClientNativePixmapFactory* CreateClientNativePixmapFactorySefar() {
++  return CreateClientNativePixmapFactoryHeadless();
++}
++#endif
++
+ OzonePlatform* CreateOzonePlatformHeadless() {
+   base::CommandLine* cmd = base::CommandLine::ForCurrentProcess();
+   base::FilePath location;

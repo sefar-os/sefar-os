@@ -1,0 +1,57 @@
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread_local/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread_local/mod.rs
+@@ -101,6 +101,31 @@
+             mod apple;
+             pub(crate) use apple::enable;
+         }
++        all(target_thread_local, target_os = "sefar") => {
++            pub fn enable() {
++                use crate::cell::Cell;
++                use core::ffi::c_void;
++                #[thread_local]
++                static REGISTERED: Cell<bool> = Cell::new(false);
++                unsafe extern "C" {
++                    fn __cxa_thread_atexit_impl(cb: unsafe extern "C" fn(*mut c_void),
++                                               obj: *mut c_void, dso: *mut c_void);
++                }
++                unsafe extern "C" fn cleanup(_: *mut c_void) {
++                    // SAFETY: relibc invokes this callback at thread exit.
++                    unsafe {
++                        super::destructors::run();
++                        crate::rt::thread_cleanup();
++                    }
++                }
++                if !REGISTERED.replace(true) {
++                    // The statically linked callback needs no object or DSO.
++                    unsafe {
++                        __cxa_thread_atexit_impl(cleanup, core::ptr::null_mut(), core::ptr::null_mut());
++                    }
++                }
++            }
++        }
+         all(target_thread_local, target_os = "aix") => {
+             mod aix;
+             pub(crate) use aix::enable;
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/mod.rs
+@@ -1,4 +1,20 @@
+ cfg_select! {
++    target_os = "sefar" => {
++        pub fn fill_bytes(mut bytes: &mut [u8]) {
++            unsafe extern "C" {
++                fn getrandom(buf: *mut u8, len: usize, flags: u32) -> isize;
++            }
++            while !bytes.is_empty() {
++                // SAFETY: the remaining slice is writable for its entire length.
++                let n = unsafe { getrandom(bytes.as_mut_ptr(), bytes.len(), 0) };
++                if n == -1 && crate::sys::io::errno() == 4 {
++                    continue;
++                }
++                assert!(n > 0, "Sefar getrandom failed");
++                bytes = &mut bytes[n as usize..];
++            }
++        }
++    }
+     // Tier 1
+     any(target_os = "linux", target_os = "android") => {
+         mod linux;

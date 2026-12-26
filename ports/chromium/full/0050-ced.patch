@@ -1,0 +1,12 @@
+--- a/third_party/ced/src/util/string_util.h
++++ b/third_party/ced/src/util/string_util.h
+@@ -18,6 +18,9 @@
+ #define UTIL_STRING_UTIL_H_
+ 
+ #include <string.h>
++#if defined(__sefar__)
++#include <strings.h>
++#endif
+ 
+ namespace base {
+ 

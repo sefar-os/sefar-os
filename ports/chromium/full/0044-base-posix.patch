@@ -1,0 +1,71 @@
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -175,7 +175,7 @@
+   flags = [ "CRONET_BUILD=$is_cronet_build" ]
+ }
+ 
+-use_epoll = is_linux || is_chromeos || is_android
++use_epoll = is_linux || is_chromeos || is_android || is_sefar
+ 
+ generate_allowlist_from_histograms_file("memory_dump_provider_name_variants") {
+   namespace = "trace_event_metrics"
+--- a/base/message_loop/message_pump_for_ui.h
++++ b/base/message_loop/message_pump_for_ui.h
+@@ -20,7 +20,7 @@
+ // No MessagePumpForUI, see below.
+ #elif defined(USE_GLIB)
+ #include "base/message_loop/message_pump_glib.h"
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SEFAR)
+ #include "base/message_loop/message_pump_epoll.h"
+ #elif BUILDFLAG(IS_FUCHSIA)
+ #include "base/message_loop/message_pump_fuchsia.h"
+@@ -43,7 +43,7 @@
+ // TODO(abarth): Figure out if we need this.
+ #elif defined(USE_GLIB)
+ using MessagePumpForUI = MessagePumpGlib;
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SEFAR)
+ using MessagePumpForUI = MessagePumpEpoll;
+ #elif BUILDFLAG(IS_FUCHSIA)
+ using MessagePumpForUI = MessagePumpFuchsia;
+--- a/base/files/file_path.cc
++++ b/base/files/file_path.cc
+@@ -5,6 +5,9 @@
+ #include "base/files/file_path.h"
+ 
+ #include <string.h>
++#if defined(__sefar__)
++#include <strings.h>
++#endif
+ 
+ #include <algorithm>
+ #include <atomic>
+--- a/base/process/set_process_title.cc
++++ b/base/process/set_process_title.cc
+@@ -44,7 +44,7 @@
+ 
+ // TODO(jrg): Find out if setproctitle or equivalent is available on Android.
+ #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_SOLARIS) && \
+-    !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA)
++    !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_SEFAR)
+ 
+ void SetProcessTitleFromCommandLine(const char** main_argv) {
+   // Build a single string which consists of all the arguments separated
+--- a/base/logging.cc
++++ b/base/logging.cc
+@@ -948,7 +948,14 @@
+               << local_time.wMilliseconds << ':';
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+       timeval tv;
++#if BUILDFLAG(IS_SEFAR)
++      timespec ts{};
++      clock_gettime(CLOCK_REALTIME, &ts);
++      tv.tv_sec = ts.tv_sec;
++      tv.tv_usec = ts.tv_nsec / 1000;
++#else
+       gettimeofday(&tv, nullptr);
++#endif
+       time_t t = tv.tv_sec;
+       struct tm local_time;
+       localtime_r(&t, &local_time);

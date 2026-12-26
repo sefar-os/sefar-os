@@ -1,0 +1,16 @@
+[package]
+name = "init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "init"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+libsefar = { path = "../libsefar" }
+sefar-package = { path = "../../crates/package" }
+sefar-manifest = { path = "../../crates/manifest" }

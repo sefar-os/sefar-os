@@ -1,0 +1,25 @@
+--- a/src/start.rs
++++ b/src/start.rs
+@@ -230,6 +230,22 @@
+             init_static_rdebug(sp, symtab)
+         };
+         init_array();
++        #[cfg(target_os = "sefar")]
++        unsafe {
++            // These native auxv entries describe the initial thread only.
++            let aux = sp.auxv().cast();
++            if let (Some(base), Some(top)) = (
++                crate::platform::get_auxv_raw(aux, 0x5346_0001),
++                crate::platform::get_auxv_raw(aux, 0x5346_0002),
++            ) {
++                let initial_sp = core::ptr::from_ref(sp) as usize;
++                if base <= initial_sp && initial_sp < top {
++                    let tcb = ld_so::tcb::Tcb::current().expect("missing main thread TCB");
++                    tcb.pthread.stack_base = base as *mut _;
++                    tcb.pthread.stack_size = top - base;
++                }
++            }
++        }
+         if unsafe { crate::platform::logger::init().is_err() } {
+             log::error!("Logger has already been initialised");
+         }

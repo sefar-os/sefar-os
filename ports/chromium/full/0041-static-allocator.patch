@@ -1,0 +1,24 @@
+--- a/build_overrides/partition_alloc.gni
++++ b/build_overrides/partition_alloc.gni
+@@ -76,7 +76,9 @@
+ _disable_partition_alloc_everywhere =
+     (!is_linux && is_component_build) || (is_win && is_debug)
+ 
+-use_allocator_shim_default = true  # Updated below:
++# Sefar statically links relibc, which supplies the process-wide malloc API.
++# Keep PartitionAlloc for Chromium's explicit partitions.
++use_allocator_shim_default = !is_sefar
+ 
+ # Sanitizers replace the allocator, don't use our own.
+ if (is_asan || is_hwasan || is_lsan || is_tsan || is_msan) {
+--- a/build/config/sanitizers/alloc_token.gni
++++ b/build/config/sanitizers/alloc_token.gni
+@@ -30,7 +30,7 @@
+ 
+ # PartitionAlloc-Everywhere is disabled in these toolchains, regardless of
+ # args.gn.
+-if (!toolchain_allows_use_partition_alloc_as_malloc ||
++if (is_sefar || !toolchain_allows_use_partition_alloc_as_malloc ||
+     toolchain_for_rust_host_build_tools || is_wasm ||
+     (is_ios && ios_is_app_extension && !use_blink)) {
+   use_alloc_token = false

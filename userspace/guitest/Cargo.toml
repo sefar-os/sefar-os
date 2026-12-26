@@ -1,0 +1,15 @@
+[package]
+name = "guitest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "guitest"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+libsefar = { path = "../libsefar" }
+gui = { path = "../gui" }

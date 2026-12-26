@@ -1,0 +1,11 @@
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -41,6 +41,8 @@
+     }
+   }
+   return "Linux armv81";
++#elif BUILDFLAG(IS_SEFAR)
++  return "Sefar x86_64";
+ #elif BUILDFLAG(IS_MAC)
+   return "MacIntel";
+ #elif BUILDFLAG(IS_WIN)

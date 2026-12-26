@@ -1,0 +1,11 @@
+[package]
+name = "usb-host"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "What a USB device says of itself, the tree of hubs, and EHCI's words in memory, for Sefar OS, written from scratch (no_std + alloc)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

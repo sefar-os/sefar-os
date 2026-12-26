@@ -1,0 +1,112 @@
+--- a/base/allocator/partition_allocator/src/partition_alloc/build_config.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/build_config.h
+@@ -74,6 +74,8 @@
+ #else
+ #define PA_IS_MAC
+ #endif  // defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
++#elif defined(__sefar__)
++#define PA_IS_SEFAR
+ #elif defined(__linux__)
+ #if !PA_BUILDFLAG(IS_CHROMEOS)
+ // Do not define PA_IS_LINUX on Chrome OS build.
+@@ -121,7 +123,7 @@
+     defined(PA_IS_IOS) || defined(PA_IS_LINUX) || defined(PA_IS_CHROMEOS) || \
+     defined(PA_IS_MAC) || defined(PA_IS_NETBSD) || defined(PA_IS_OPENBSD) || \
+     defined(PA_IS_QNX) || defined(PA_IS_SOLARIS) ||                          \
+-    PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_CHROMEOS)
++    defined(PA_IS_SEFAR) || PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_CHROMEOS)
+ #define PA_IS_POSIX
+ #endif
+ 
+--- a/v8/include/v8config.h
++++ b/v8/include/v8config.h
+@@ -122,6 +122,9 @@
+ # define V8_OS_POSIX 1
+ # define V8_OS_STRING "cygwin"
+ 
++#elif defined(__sefar__)
++# define V8_OS_SEFAR 1
++# define V8_OS_POSIX 1
+ #elif defined(__linux__)
+ # define V8_OS_LINUX 1
+ # define V8_OS_POSIX 1
+@@ -206,6 +209,7 @@
+   && !defined(V8_TARGET_OS_FUCHSIA) \
+   && !defined(V8_TARGET_OS_IOS) \
+   && !defined(V8_TARGET_OS_TVOS) \
++  && !defined(V8_TARGET_OS_SEFAR) \
+   && !defined(V8_TARGET_OS_LINUX) \
+   && !defined(V8_TARGET_OS_MACOS) \
+   && !defined(V8_TARGET_OS_WIN) \
+@@ -219,6 +223,7 @@
+   || defined(V8_TARGET_OS_FUCHSIA) \
+   || defined(V8_TARGET_OS_IOS) \
+   || defined(V8_TARGET_OS_TVOS) \
++  || defined(V8_TARGET_OS_SEFAR) \
+   || defined(V8_TARGET_OS_LINUX) \
+   || defined(V8_TARGET_OS_MACOS) \
+   || defined(V8_TARGET_OS_WIN) \
+@@ -243,6 +248,10 @@
+ # define V8_TARGET_OS_TVOS
+ #endif
+ 
++#ifdef V8_OS_SEFAR
++# define V8_TARGET_OS_SEFAR
++#endif
++
+ #ifdef V8_OS_LINUX
+ # define V8_TARGET_OS_LINUX
+ #endif
+@@ -263,6 +272,8 @@
+ # define V8_TARGET_OS_STRING "fuchsia"
+ #elif defined(V8_TARGET_OS_IOS)
+ # define V8_TARGET_OS_STRING "ios"
++#elif defined(V8_TARGET_OS_SEFAR)
++# define V8_TARGET_OS_STRING "sefar"
+ #elif defined(V8_TARGET_OS_LINUX)
+ # define V8_TARGET_OS_STRING "linux"
+ #elif defined(V8_TARGET_OS_MACOS)
+--- a/v8/src/base/platform/platform-posix.cc
++++ b/v8/src/base/platform/platform-posix.cc
+@@ -933,7 +933,7 @@
+ int OS::GetCurrentThreadIdInternal() {
+ #if V8_OS_DARWIN || (V8_OS_ANDROID && defined(__APPLE__))
+   return static_cast<int>(pthread_mach_thread_np(pthread_self()));
+-#elif V8_OS_LINUX
++#elif V8_OS_LINUX || V8_OS_SEFAR
+   return static_cast<int>(syscall(__NR_gettid));
+ #elif V8_OS_ANDROID
+   return static_cast<int>(gettid());
+--- a/v8/BUILD.gn
++++ b/v8/BUILD.gn
+@@ -1173,6 +1173,7 @@
+   "V8_TARGET_OS_ANDROID",
+   "V8_TARGET_OS_FUCHSIA",
+   "V8_TARGET_OS_IOS",
++  "V8_TARGET_OS_SEFAR",
+   "V8_TARGET_OS_LINUX",
+   "V8_TARGET_OS_MACOS",
+   "V8_TARGET_OS_WIN",
+@@ -1258,6 +1259,8 @@
+ } else if (target_os == "ios") {
+   enabled_external_v8_defines += [ "V8_HAVE_TARGET_OS" ]
+   enabled_external_v8_defines += [ "V8_TARGET_OS_IOS" ]
++} else if (target_os == "sefar") {
++  enabled_external_v8_defines += [ "V8_HAVE_TARGET_OS", "V8_TARGET_OS_SEFAR" ]
+ } else if (target_os == "linux") {
+   enabled_external_v8_defines += [ "V8_HAVE_TARGET_OS" ]
+   enabled_external_v8_defines += [ "V8_TARGET_OS_LINUX" ]
+@@ -7926,7 +7929,12 @@
+     }
+   }
+ 
+-  if (is_linux || is_chromeos) {
++  if (current_os == "sefar") {
++    sources += [
++      "src/base/debug/stack_trace_posix.cc",
++      "src/base/platform/platform-sefar.cc",
++    ]
++  } else if (is_linux || is_chromeos) {
+     sources += [
+       "src/base/debug/stack_trace_posix.cc",
+       "src/base/platform/platform-linux.cc",

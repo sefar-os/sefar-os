@@ -1,0 +1,34 @@
+--- a/third_party/perfetto/src/tracing/ipc/posix_shared_memory.h
++++ b/third_party/perfetto/src/tracing/ipc/posix_shared_memory.h
+@@ -24,7 +24,7 @@
+     PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE) ||   \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FUCHSIA) || \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FREEBSD) || \
+-    PERFETTO_BUILDFLAG(PERFETTO_OS_WASM)
++    PERFETTO_BUILDFLAG(PERFETTO_OS_WASM) || defined(__sefar__)
+ 
+ #include <stddef.h>
+ 
+--- a/third_party/perfetto/src/tracing/ipc/posix_shared_memory.cc
++++ b/third_party/perfetto/src/tracing/ipc/posix_shared_memory.cc
+@@ -21,7 +21,7 @@
+     PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE) ||   \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FUCHSIA) || \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FREEBSD) || \
+-    PERFETTO_BUILDFLAG(PERFETTO_OS_WASM)
++    PERFETTO_BUILDFLAG(PERFETTO_OS_WASM) || defined(__sefar__)
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+--- a/third_party/perfetto/src/base/unix_socket.cc
++++ b/third_party/perfetto/src/base/unix_socket.cc
+@@ -43,6 +43,9 @@
+ #include <poll.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
++#if defined(__sefar__)
++#include <sys/time.h>
++#endif
+ #include <unistd.h>
+ #endif
+ 

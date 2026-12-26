@@ -1,0 +1,37 @@
+--- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
++++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
+@@ -804,7 +804,7 @@
+         "partition_alloc_base/time/time_conversion_posix.cc",
+       ]
+ 
+-      if (is_linux || is_chromeos) {
++      if (is_linux || is_chromeos || is_sefar) {
+         sources += [ "partition_alloc_base/debug/stack_trace_linux.cc" ]
+       }
+ 
+--- a/base/debug/stack_trace.cc
++++ b/base/debug/stack_trace.cc
+@@ -42,6 +42,14 @@
+ #endif  // BUILDFLAG(CAN_UNWIND_WITH_FRAME_POINTERS)
+ 
+ namespace base::debug {
++
++#if BUILDFLAG(IS_SEFAR)
++void StackTrace::OutputToStreamWithPrefixImpl(std::ostream* os,
++                                              cstring_view prefix) const {
++  for (auto pc : addresses())
++    *os << prefix << pc << '\n';
++}
++#endif
+ 
+ namespace {
+ 
+@@ -303,7 +311,7 @@
+   // Symbols are not expected to be reliable when gn args specifies
+   // symbol_level=0.
+   return false;
+-#elif defined(__UCLIBC__) || defined(_AIX)
++#elif defined(__UCLIBC__) || defined(_AIX) || BUILDFLAG(IS_SEFAR)
+   // StackTrace::OutputToStream() is not implemented under uclibc, nor AIX.
+   // See https://crbug.com/706728
+   return false;

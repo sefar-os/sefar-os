@@ -1,0 +1,99 @@
+--- a/components/update_client/update_query_params.cc
++++ b/components/update_client/update_query_params.cc
+@@ -39,6 +39,8 @@
+     "fuchsia";
+ #elif BUILDFLAG(IS_OPENBSD)
+     "openbsd";
++#elif BUILDFLAG(IS_SEFAR)
++    "sefar";
+ #else
+ #error "unknown os"
+ #endif
+--- a/components/variations/service/variations_service.cc
++++ b/components/variations/service/variations_service.cc
+@@ -164,6 +164,8 @@
+   // than a dynamic UI affordance (crbug.com/567605929).
+   return base::android::device_info::is_desktop() ? "android_desktop"
+                                                   : "android";
++#elif BUILDFLAG(IS_SEFAR)
++  return "sefar";
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return "fuchsia";
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SOLARIS)
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -259,7 +259,7 @@
+ }
+ 
+ std::string GetUserAgentPlatform() {
+-#if BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_SEFAR)
+   return "";
+ #elif BUILDFLAG(IS_MAC)
+   return "Macintosh; ";
+@@ -303,6 +303,8 @@
+   return "Windows NT 10.0; Win64; x64";
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return "Fuchsia";
++#elif BUILDFLAG(IS_SEFAR)
++  return "Sefar x86_64";
+ #elif BUILDFLAG(IS_LINUX)
+   return "X11; Linux x86_64";
+ #elif BUILDFLAG(IS_IOS)
+@@ -593,7 +595,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+   return GetWindowsPlatformVersion();
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)
+   return std::string();
+ #else
+ 
+--- a/components/content_settings/core/browser/website_settings_registry.h
++++ b/components/content_settings/core/browser/website_settings_registry.h
+@@ -37,10 +37,11 @@
+     PLATFORM_ANDROID = 1 << 4,
+     PLATFORM_IOS = 1 << 5,
+     PLATFORM_FUCHSIA = 1 << 6,
++    PLATFORM_SEFAR = 1 << 7,
+ 
+     // Settings only applied to win, mac, linux, chromeos, and fuchsia.
+     DESKTOP = PLATFORM_WINDOWS | PLATFORM_LINUX | PLATFORM_CHROMEOS |
+-              PLATFORM_MAC | PLATFORM_FUCHSIA,
++              PLATFORM_MAC | PLATFORM_FUCHSIA | PLATFORM_SEFAR,
+ 
+     // Settings applied to all platforms, including win, mac, linux, chromeos,
+     // android, ios, and fuchsia.
+--- a/components/content_settings/core/browser/website_settings_registry.cc
++++ b/components/content_settings/core/browser/website_settings_registry.cc
+@@ -89,6 +89,9 @@
+   // doesn't allow the settings to be managed in the same way. See
+   // crbug.com/642184.
+   sync_status = WebsiteSettingsInfo::UNSYNCABLE;
++#elif BUILDFLAG(IS_SEFAR)
++  if (!(platform & PLATFORM_SEFAR))
++    return nullptr;
+ #elif BUILDFLAG(IS_FUCHSIA)
+   if (!(platform & PLATFORM_FUCHSIA))
+     return nullptr;
+--- a/components/webui/flags/flags_state.h
++++ b/components/webui/flags/flags_state.h
+@@ -49,6 +49,7 @@
+   kOsIos = 1 << 6,
+   kOsFuchsia = 1 << 7,
+   kOsWebView = 1 << 8,
++  kOsSefar = 1 << 11,
+ 
+   kDeprecated = 1 << 9,
+ 
+--- a/components/webui/flags/flags_state.cc
++++ b/components/webui/flags/flags_state.cc
+@@ -796,6 +796,8 @@
+   return kOsAndroid;
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return kOsFuchsia;
++#elif BUILDFLAG(IS_SEFAR)
++  return kOsSefar;
+ #else
+ #error Unknown platform
+ #endif

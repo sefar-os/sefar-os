@@ -1,0 +1,14 @@
+--- a/include/stdatomic.h
++++ b/include/stdatomic.h
+@@ -23,7 +23,10 @@
+ 
+ /* ISO C11 Standard:  7.17  Atomics <stdatomic.h>.  */
+ 
+-#ifndef _STDATOMIC_H
++#if defined(__clang__) && __has_include_next(<stdatomic.h>)
++// Use Clang C11 intrinsics for _Atomic types.
++#include_next <stdatomic.h>
++#elif !defined(_STDATOMIC_H)
+ #define _STDATOMIC_H
+ 
+ typedef enum

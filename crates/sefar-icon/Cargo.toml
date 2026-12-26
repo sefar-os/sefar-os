@@ -1,0 +1,11 @@
+[package]
+name = "sefar-icon"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "The Sefar icon and its loading animation, drawn with integers only (no_std, no allocation)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

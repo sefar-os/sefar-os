@@ -1,0 +1,15 @@
+[package]
+name = "sefar-vault"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "A person's key, wrapped with their login password (no_std + alloc; no I/O)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tls = { path = "../tls" }
+
+[profile.test]
+opt-level = 2

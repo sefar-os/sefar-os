@@ -1,0 +1,26 @@
+--- a/content/browser/security/cpsp/child_process_security_policy_impl.rs
++++ b/content/browser/security/cpsp/child_process_security_policy_impl.rs
+@@ -690,9 +690,9 @@
+ 
+ fn can_read_file_for_browser_upload(file: &FilePath) -> bool {
+     let cpsp = ChildProcessSecurityPolicyImpl::get_locked_instance();
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "sefar"))]
+     {
+-        // On Unix, `as_path()` provides a zero-copy `&Path` reference to the
++        // On byte-oriented platforms, `as_path()` provides a zero-copy `&Path` reference to the
+         // underlying bytes in `FilePath`, avoiding a heap allocation.
+         cpsp.browser_granted_files.contains_key(file.as_path())
+     }
+--- a/content/browser/video_capture_service_impl.cc
++++ b/content/browser/video_capture_service_impl.cc
+@@ -7,6 +7,9 @@
+ #include "base/threading/sequence_local_storage_slot.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_SEFAR)
++#include "gpu/ipc/client/gpu_channel_host.h"
++#endif
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/child_process_host.h"

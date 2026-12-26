@@ -1,0 +1,157 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>WebGL measure</title>
+<style>
+body{margin:0;font:16px system-ui,sans-serif;background:#fff;color:#111}
+#stage{height:560px;overflow:hidden}#stage>*{display:block}
+p{margin:6px 12px;font-size:20px}pre{direction:ltr;text-align:left;margin:0 12px;font-size:13px}
+</style>
+<p id="say">قياس WebGL يبدأ… لا تلمس الجهاز نحو دقيقة</p><div id="stage"></div><pre id="out"></pre>
+<script>
+'use strict';
+// How long a picture of WebGL takes, and how much of it is drawing: the
+// rest is copying the picture and putting the page together, which a
+// graphics card does not make faster (docs/webgl-card-plan.md, step D-0).
+const stage = document.getElementById('stage'), out = document.getElementById('out');
+const say = t => { document.getElementById('say').textContent = t; };
+const frame = () => new Promise(requestAnimationFrame);
+const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+const ms = v => v.toFixed(1).padStart(8);
+const SIZES = [[640, 360], [1200, 560]];
+
+function program(gl, vertex, pixel) {
+  const p = gl.createProgram();
+  for (const [kind, text] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, 'precision highp float;' + pixel]]) {
+    const s = gl.createShader(kind);
+    gl.shaderSource(s, text); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  gl.useProgram(p);
+  return p;
+}
+function numbers(gl, p, name, size, list) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(list), gl.STATIC_DRAW);
+  const at = gl.getAttribLocation(p, name);
+  gl.enableVertexAttribArray(at);
+  gl.vertexAttribPointer(at, size, gl.FLOAT, false, 0, 0);
+}
+const WHOLE = [-1, -1, 3, -1, -1, 3];
+
+// Each makes ready once and returns what draws picture number n.
+const SCENES = {
+  // The least a picture can cost: nothing to draw, all of it to copy.
+  clear(gl) { return n => { gl.clearColor(.2 + n % 60 / 100, .5, .7, 1); gl.clear(gl.COLOR_BUFFER_BIT); }; },
+  // Sixty turning boxes with a picture on them, one draw each.
+  cubes(gl) {
+    const p = program(gl, `attribute vec3 at;attribute vec2 uv;uniform vec4 place;uniform vec2 turn;uniform float wide;varying vec2 v;
+      void main(){vec3 q=at*.16;q=vec3(q.x*turn.x-q.z*turn.y,q.y,q.x*turn.y+q.z*turn.x);
+      q=vec3(q.x,q.y*turn.x-q.z*turn.y,q.y*turn.y+q.z*turn.x)+place.xyz;v=uv;gl_Position=vec4(q.x/wide,q.y,q.z*.4,1.+q.z*.3);}`,
+      `uniform sampler2D t;varying vec2 v;void main(){gl_FragColor=texture2D(t,v);}`);
+    const corners = [], uv = [], quad = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
+    for (const axis of [0, 1, 2]) for (const side of [-1, 1]) for (const [a, b] of quad) {
+      const c = [a, b]; c.splice(axis, 0, side); corners.push(...c); uv.push((a + 1) / 2, (b + 1) / 2);
+    }
+    numbers(gl, p, 'at', 3, corners); numbers(gl, p, 'uv', 2, uv);
+    const texels = new Uint8Array(256 * 256 * 4);
+    for (let i = 0; i < 65536; i++) texels.set([i & 255, i >> 8, (i ^ i >> 8) & 32 ? 220 : 90, 255], i * 4);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 256, 0, gl.RGBA, gl.UNSIGNED_BYTE, texels);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.enable(gl.DEPTH_TEST);
+    const [place, turn, wide] = ['place', 'turn', 'wide'].map(n => gl.getUniformLocation(p, n));
+    return n => {
+      gl.clearColor(.1, .1, .15, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.uniform1f(wide, gl.drawingBufferWidth / gl.drawingBufferHeight);
+      for (let i = 0; i < 60; i++) {
+        gl.uniform4f(place, (i % 10 - 4.5) * .38, ((i / 10 | 0) - 2.5) * .36, i % 3 * .2, 0);
+        gl.uniform2f(turn, Math.cos(n / 20 + i), Math.sin(n / 20 + i));
+        gl.drawArrays(gl.TRIANGLES, 0, 36);
+      }
+    };
+  },
+  // Many small triangles: work for the vertex program.
+  corners(gl) {
+    const p = program(gl, `attribute vec3 at;uniform float n;varying vec3 c;void main(){float h=sin(at.x*9.+n)*cos(at.y*7.+n)*.15;
+      c=vec3(.5+h*3.,.5+at.x*.5,.8);gl_Position=vec4(at.x,at.y*.9+h,at.z,1.);}`,
+      `varying vec3 c;void main(){gl_FragColor=vec4(c,1.);}`);
+    const list = [], W = 200, H = 100;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
+      for (const [a, b] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) list.push((x + a) / W * 2 - 1, (y + b) / H * 2 - 1, 0);
+    numbers(gl, p, 'at', 3, list);
+    const at = gl.getUniformLocation(p, 'n');
+    return n => { gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform1f(at, n / 20); gl.drawArrays(gl.TRIANGLES, 0, W * H * 6); };
+  },
+  // Every pixel worked out in a loop.
+  pixels(gl) {
+    const p = program(gl, `attribute vec2 at;varying vec2 v;void main(){v=at;gl_Position=vec4(at,0.,1.);}`,
+      `varying vec2 v;uniform float n;void main(){vec2 z=v*2.;float s=0.;for(int i=0;i<16;i++){
+      z=vec2(sin(z.y*1.7+n),cos(z.x*1.3-n))+v;s+=length(z);}gl_FragColor=vec4(fract(s*.1),fract(s*.17),.6,1.);}`);
+    numbers(gl, p, 'at', 2, WHOLE);
+    const at = gl.getUniformLocation(p, 'n');
+    return n => { gl.uniform1f(at, n / 30); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+  },
+};
+
+// Milliseconds from picture to picture while `draw` runs for each.
+async function pace(draw) {
+  for (let n = 0; n < 4; n++) { draw(n); await frame(); }
+  const times = []; let last = await frame();
+  const end = performance.now() + 2500;
+  for (let n = 4; performance.now() < end || times.length < 8; n++) {
+    draw(n);
+    const now = await frame(); times.push(now - last); last = now;
+  }
+  return { mean: mean(times), longest: Math.max(...times), count: times.length };
+}
+
+async function measure(name, [w, h], antialias) {
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h; stage.replaceChildren(canvas);
+  const gl = canvas.getContext('webgl', { antialias, stencil: false });
+  if (!gl) throw Error('no WebGL');
+  const draw = SCENES[name](gl), one = new Uint8Array(4), all = new Uint8Array(w * h * 4);
+  // Reading one pixel waits until everything is drawn.
+  const wait = () => gl.readPixels(w >> 1, h >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one);
+  for (let n = 0; n < 3; n++) { draw(n); wait(); await frame(); }
+  if (one[0] + one[1] + one[2] === 0 || gl.getError()) throw Error('nothing drawn: ' + name);
+  const drawing = [], reading = [], end = performance.now() + 1200;
+  for (let n = 3; performance.now() < end || drawing.length < 5; n++) {
+    const a = performance.now(); draw(n); wait();
+    const b = performance.now(); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, all);
+    drawing.push(b - a); reading.push(performance.now() - b);
+    await frame();
+  }
+  const samples = gl.getParameter(gl.SAMPLES), p = await pace(draw);
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return { drawing: mean(drawing), reading: mean(reading), samples, ...p };
+}
+
+async function run() {
+  const g = document.createElement('canvas').getContext('webgl');
+  if (!g) throw Error('no WebGL');
+  const info = g.getExtension('WEBGL_debug_renderer_info');
+  const lines = [], add = t => { lines.push(t); out.textContent = lines.join('\n'); };
+  add('webgl measure 1: ' + g.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : g.RENDERER));
+  add(`window ${innerWidth}x${innerHeight}, scale ${devicePixelRatio}; milliseconds`);
+  g.getExtension('WEBGL_lose_context')?.loseContext();
+  add('size       scene     smooth |  drawing  reading |  picture  longest  pictures');
+  const row = (size, name, smooth, r) => add(`${size.join('x').padEnd(10)} ${name.padEnd(9)} ${String(smooth).padStart(6)} |` +
+    (r.drawing === undefined ? '        -        -' : `${ms(r.drawing)} ${ms(r.reading)}`) + ` | ${ms(r.mean)} ${ms(r.longest)} ${String(r.count).padStart(9)}`);
+  for (const size of SIZES) {
+    // The same area without WebGL: what the page alone costs.
+    const box = document.createElement('div');
+    box.style.cssText = `width:${size[0]}px;height:${size[1]}px`; stage.replaceChildren(box);
+    row(size, 'no webgl', '-', await pace(n => { box.style.background = `rgb(${n % 200},120,180)`; }));
+    for (const name of Object.keys(SCENES)) { say(`يقيس: ${name} ${size.join('×')}`); const r = await measure(name, size, false); row(size, name, r.samples, r); }
+  }
+  const r = await measure('cubes', SIZES[1], true); row(SIZES[1], 'cubes', r.samples, r);
+  stage.style.display = 'none';
+  say('انتهى القياس. يُرسل إلى الماك…');
+  const sent = await fetch('/result', { method: 'POST', body: lines.join('\n') + '\n' });
+  say(sent.ok ? 'انتهى، ووصلت النتيجة إلى الماك. يمكنك إغلاق الصفحة.' : 'انتهى، ولم تصل النتيجة. صوّر الشاشة.');
+}
+run().catch(e => { say('توقف القياس. صوّر الشاشة.'); out.textContent += '\nfailed: ' + e.message;
+  fetch('/result', { method: 'POST', body: out.textContent + '\n' }).catch(() => {}); });
+</script></html>

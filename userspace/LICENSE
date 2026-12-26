@@ -1,0 +1,12 @@
+Copyright (c) 2026 NET SERVICE OGX
+Created by MIMMI MOHAMMED ELDJILALI
+
+For every file in this folder that is not listed below or marked otherwise:
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+The folders libsefar, gui, sdk and calculator are under the MIT license or the Apache License 2.0, at your option
+(LICENSE-MIT and LICENSE-APACHE in the top folder).
+The fonts in gui/fonts have their own licenses.

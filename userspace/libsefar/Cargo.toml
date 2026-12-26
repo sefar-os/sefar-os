@@ -1,0 +1,12 @@
+[package]
+name = "libsefar"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+sefar-gpu = { path = "../../crates/sefar-gpu" }

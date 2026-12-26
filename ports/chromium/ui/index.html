@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Sefar Browser</title>
+<link rel="icon" href="sefar.svg">
+<link rel="stylesheet" href="theme.css">
+<script defer src="app.js"></script>
+<div id="window">
+<header>
+  <div id="titlebar">
+    <button id="brand" data-action="home" aria-label="Home"><img src="sefar.svg" alt="">Sefar Browser</button>
+    <div id="tabs" role="tablist" aria-label="Tabs"></div>
+    <button data-action="newTab" aria-label="New tab" data-icon="plus"></button>
+    <div class="spacer"></div>
+    <button data-action="minimize" aria-label="Minimize" data-icon="minus"></button>
+    <button data-action="maximize" aria-label="Maximize" data-icon="square"></button>
+    <button data-action="close" aria-label="Close window" data-icon="close"></button>
+  </div>
+  <nav aria-label="Browser toolbar">
+    <button data-action="back" aria-label="Back" data-icon="back"></button>
+    <button data-action="forward" aria-label="Forward" data-icon="forward"></button>
+    <button id="reload" data-action="reload" aria-label="Reload" data-icon="reload"></button>
+    <form id="address"><button type="button" aria-label="Site information" data-action="security" data-icon="shield"></button>
+      <input id="url" aria-label="Address" placeholder="Search or enter address" autocomplete="off" spellcheck="false">
+      <button type="button" id="key" data-action="key" aria-label="Saved passwords for this site" data-icon="key" hidden></button>
+      <button type="button" data-action="star" aria-label="Bookmark this page" data-icon="star"></button>
+    </form>
+    <button data-action="downloads" aria-label="Downloads" data-icon="download"></button>
+    <button data-action="profile" aria-label="Profile" data-icon="profile"></button>
+    <button data-action="menu" aria-label="Menu" data-icon="menu"></button>
+  </nav>
+  <div id="find" class="row" role="search" hidden>
+    <input id="findText" aria-label="Find in page" placeholder="Find in page" autocomplete="off" spellcheck="false" dir="auto">
+    <span id="found" role="status"></span>
+    <button data-action="findBack">Previous</button>
+    <button data-action="findNext">Next</button>
+    <button data-action="findClose" aria-label="Close find" data-icon="close"></button>
+  </div>
+  <div id="popup" class="row" role="status" hidden>
+    <span></span>
+    <button data-action="popupOpen">Open it</button>
+    <button data-action="popupClose" aria-label="Close message" data-icon="close"></button>
+  </div>
+  <div id="login" class="row" role="status" hidden>
+    <span dir="auto"></span>
+    <button data-action="loginSave">Save</button>
+    <button data-action="loginLater">Not now</button>
+    <button data-action="loginNever">Never for this site</button>
+  </div>
+  <div id="failed" class="row" role="status" hidden>
+    <span></span>
+    <button data-action="downloads">Show downloads</button>
+    <button data-action="failedClose" aria-label="Close message" data-icon="close"></button>
+  </div>
+</header>
+<main>
+  <div id="center">
+    <h1><img src="sefar.svg" alt="">Sefar</h1>
+    <form id="search"><button aria-label="Search" data-icon="search"></button>
+      <input id="query" placeholder="Search the web" aria-label="Search the web" autocomplete="off" dir="auto">
+      <button type="button" aria-label="Voice search" data-action="voice" data-icon="mic"></button>
+    </form>
+    <div id="shortcuts"></div>
+  </div>
+  <span id="location"><span data-icon="pin"></span>Tassili n’Ajjer, Algeria</span>
+  <button id="settings" data-action="settings" aria-label="Customize" data-icon="settings"></button>
+</main>
+<section id="history" aria-label="History" hidden>
+  <aside>
+    <h2>History</h2>
+    <button data-days="all">All history</button>
+    <button data-days="today">Today</button>
+    <button data-days="yesterday">Yesterday</button>
+    <button data-days="week">Last 7 days</button>
+    <hr>
+    <button id="historyClear">Clear browsing data…</button>
+  </aside>
+  <div id="historyMain">
+    <div id="historySearch"><span data-icon="search"></span><input id="historyQuery" placeholder="Search history" aria-label="Search history" autocomplete="off" spellcheck="false" dir="auto"></div>
+    <div id="historyChosen" role="status" hidden><span></span><button id="historyKeep">Cancel</button><button id="historyDelete">Delete</button></div>
+    <div id="pages"></div>
+  </div>
+</section>
+<section id="stopped" hidden role="alert">
+  <h2>This tab stopped responding</h2>
+  <p>The page renderer exited. Reload the page to try again.</p>
+  <button data-action="reload">Reload page</button>
+</section>
+<dialog id="panel" aria-labelledby="heading"><button id="dismiss" aria-label="Close dialog" data-icon="close"></button><h2 id="heading"></h2><div id="contents"></div></dialog>
+</div>
+<div id="cover" hidden><div id="pagemenu" role="menu" tabindex="-1"></div></div>
+<dialog id="ask" aria-labelledby="askTitle">
+  <h2 id="askTitle"></h2>
+  <form id="askForm">
+    <p id="askText" dir="auto"></p>
+    <input id="askInput" aria-label="Answer" autocomplete="off" dir="auto">
+    <label id="askAgain"><input id="askMute" type="checkbox"><span>Do not let this page ask again</span></label>
+    <div><button id="askNo" type="button">Cancel</button><button id="askYes">OK</button></div>
+  </form>
+</dialog>
+<dialog id="files" aria-labelledby="filesTitle">
+  <h2 id="filesTitle">Choose a file</h2>
+  <div id="filesPlaces"></div>
+  <div id="filesPath"><button id="filesUp" aria-label="Up" data-icon="back"></button><b dir="auto"></b></div>
+  <div id="filesList" role="listbox" aria-labelledby="filesTitle"></div>
+  <div id="filesEnd">
+    <label><input id="filesAll" type="checkbox"><span>Show all files</span></label>
+    <span id="filesNote" role="status"></span>
+    <button id="filesNo">Cancel</button><button id="filesYes">Open</button>
+  </div>
+</dialog>
+</html>

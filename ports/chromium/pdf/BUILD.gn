@@ -1,0 +1,37 @@
+# Copyright (c) 2026 NET SERVICE OGX. Created by MIMMI MOHAMMED ELDJILALI.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Drawing PDF pages for Sefar Browser, in a process of its own.
+import("//mojo/public/tools/bindings/mojom.gni")
+
+mojom("mojom") {
+  sources = [ "pdf_pages.mojom" ]
+  public_deps = [
+    "//mojo/public/mojom/base",
+    "//sandbox/policy/mojom",
+    "//ui/gfx/geometry/mojom",
+  ]
+}
+
+config("includes") {
+  include_dirs = [ "//third_party/pdfium" ]
+}
+
+source_set("sefar_pdf") {
+  sources = [
+    "pdf_pages_impl.cc",
+    "pdf_pages_impl.h",
+  ]
+  public_deps = [
+    ":mojom",
+    "//base",
+    "//mojo/public/cpp/bindings",
+    "//third_party/pdfium",
+  ]
+  public_configs = [ ":includes" ]
+  deps = [
+    "//skia",
+    "//ui/gfx/codec",
+    "//ui/gfx/geometry",
+  ]
+}

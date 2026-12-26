@@ -1,0 +1,25 @@
+// Copyright (c) 2026 NET SERVICE OGX. Created by MIMMI MOHAMMED ELDJILALI.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How pictures of windows get from the process that draws to the browser,
+// which alone talks to the desktop.
+module ui.sefar.mojom;
+
+import "mojo/public/mojom/base/shared_memory.mojom";
+import "ui/gfx/geometry/mojom/geometry.mojom";
+
+// In the browser. It trusts nothing it hears here: the other side runs
+// programs of web pages.
+interface FrameHost {
+  // The picture of `widget`, `size` texels of 4 bytes line after line, is in
+  // the memory given with it, or with an earlier call for the same widget
+  // and size. Only `damage` changed since the last call. The memory is the
+  // caller's again after the answer.
+  Present(uint64 widget, gfx.mojom.Size size, gfx.mojom.Rect damage,
+          mojo_base.mojom.UnsafeSharedMemoryRegion? memory) => ();
+};
+
+// In the process that draws.
+interface FrameSource {
+  Start(pending_remote<FrameHost> host);
+};

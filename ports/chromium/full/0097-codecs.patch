@@ -1,0 +1,36 @@
+--- a/media/webrtc/helpers.cc
++++ b/media/webrtc/helpers.cc
+@@ -99,6 +99,12 @@
+   apm_config.gain_controller2.adaptive_digital.enabled = false;
+   apm_config.gain_controller2.input_volume_controller.enabled = false;
+   return;
++#elif BUILDFLAG(IS_SEFAR)
++  // The Sefar mixer currently exposes no adjustable capture device.
++  apm_config.gain_controller1.enabled = false;
++  apm_config.gain_controller2.enabled = true;
++  apm_config.gain_controller2.adaptive_digital.enabled = true;
++  apm_config.gain_controller2.input_volume_controller.enabled = false;
+ #else
+ #error Undefined AGC configuration. Add a case above for the current platform.
+ #endif
+--- a/third_party/rust/chromium_crates_io/vendor/libc-v0_2/src/lib.rs
++++ b/third_party/rust/chromium_crates_io/vendor/libc-v0_2/src/lib.rs
+@@ -291,6 +291,18 @@
+         pub use crate::solid::*;
+ 
+         prelude!();
++    } else if #[cfg(target_os = "sefar")] {
++        mod primitives;
++        pub use crate::primitives::*;
++
++        // Sefar relibc errno.h and stdlib.h.
++        pub type size_t = usize;
++        pub const EPERM: c_int = 1;
++        pub const EAGAIN: c_int = 11;
++        extern "C" {
++            pub fn calloc(count: size_t, size: size_t) -> *mut c_void;
++            pub fn free(ptr: *mut c_void);
++        }
+     } else if #[cfg(unix)] {
+         mod primitives;
+         pub use crate::primitives::*;

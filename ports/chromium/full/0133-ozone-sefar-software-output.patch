@@ -1,0 +1,17 @@
+--- a/components/viz/service/display_embedder/output_surface_provider_impl.cc
++++ b/components/viz/service/display_embedder/output_surface_provider_impl.cc
+@@ -141,7 +141,14 @@
+ OutputSurfaceProviderImpl::CreateSoftwareOutputDeviceForPlatform(
+     gpu::SurfaceHandle surface_handle,
+     mojom::DisplayClient* display_client) {
++  // The Sefar shell uses HeadlessBrowser for WebContents but owns an
++  // on-screen Ozone window. Route its software frames to that window.
++#if BUILDFLAG(IS_SEFAR)
++  if (headless_ && base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++                       "ozone-platform") != "sefar")
++#else
+   if (headless_)
++#endif
+     return std::make_unique<SoftwareOutputDevice>();
+ 
+ #if BUILDFLAG(IS_WIN)

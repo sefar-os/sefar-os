@@ -1,0 +1,16 @@
+--- a/mojo/public/cpp/platform/socket_utils_posix.cc
++++ b/mojo/public/cpp/platform/socket_utils_posix.cc
+@@ -114,8 +114,11 @@
+   msg.msg_iovlen = 1;
+   msg.msg_control = cmsg_buf;
+   msg.msg_controllen = sizeof(cmsg_buf);
+-  ssize_t result =
+-      HANDLE_EINTR(recvmsg(socket, &msg, block ? 0 : MSG_DONTWAIT));
++  int receive_flags = block ? 0 : MSG_DONTWAIT;
++#if BUILDFLAG(IS_SEFAR)
++  receive_flags |= MSG_CMSG_CLOEXEC;
++#endif
++  ssize_t result = HANDLE_EINTR(recvmsg(socket, &msg, receive_flags));
+   if (result < 0) {
+     return result;
+   }

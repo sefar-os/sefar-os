@@ -1,0 +1,232 @@
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -186,6 +186,10 @@
+     ]
+   }
+ 
++  if (is_sefar) {
++    sources += [ "renderer_main_platform_delegate_sefar.cc" ]
++  }
++
+   if (is_linux || is_chromeos) {
+     sources += [ "renderer_main_platform_delegate_linux.cc" ]
+   }
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2888,6 +2888,22 @@
+ 
+   # Desktop/Window/WebContents screen capture implementations, conditionally
+   # built depending on the available implementations for each platform.
++  # Internal WebContents recording dependencies. Keep desktop capture disabled.
++  if (is_sefar) {
++    sources += [
++      "speech/tts_fuchsia.cc",
++      "media/capture/frame_sink_video_capture_device.cc",
++      "media/capture/pip_screen_capture_coordinator.cc",
++      "media/capture/web_contents_auto_scaler.cc",
++      "media/capture/web_contents_frame_tracker.cc",
++      "media/capture/web_contents_video_capture_device.cc",
++      "media/capture/mouse_cursor_overlay_controller.cc",
++      "media/capture/mouse_cursor_overlay_controller_aura.cc",
++      "media/captured_surface_control_permission_manager.cc",
++      "media/captured_surface_controller.cc",
++    ]
++    public_deps += [ "//ui/base/cursor" ]
++  }
+   if (enable_screen_capture) {
+     sources += [
+       "media/capture/frame_sink_video_capture_device.cc",
+--- a/media/capture/BUILD.gn
++++ b/media/capture/BUILD.gn
+@@ -214,7 +214,7 @@
+   deps = []
+ 
+   # Establish GPU Channel
+-  if (enable_gpu_channel_media_capture) {
++  if (enable_gpu_channel_media_capture || is_sefar) {
+     sources += [
+       "video/video_capture_gpu_channel_host.cc",
+       "video/video_capture_gpu_channel_host.h",
+--- a/third_party/angle/src/libANGLE/renderer/wgpu/DisplayWgpu.cpp
++++ b/third_party/angle/src/libANGLE/renderer/wgpu/DisplayWgpu.cpp
+@@ -30,7 +30,7 @@
+ // unavailable (e.g. the ChromeOS wgpu build) CreateWgpuWindowSurface is stubbed out below and no
+ // EGL_WINDOW_BIT config is advertised. Unlike the rest of the backend, X11 vs Wayland is chosen at
+ // runtime (see DisplayWgpu::initialize) because a single Linux build commonly enables both.
+-#if defined(ANGLE_PLATFORM_LINUX) && !defined(ANGLE_USE_X11) && !defined(ANGLE_USE_WAYLAND)
++#if (defined(ANGLE_PLATFORM_LINUX) || defined(__sefar__)) && !defined(ANGLE_USE_X11) && !defined(ANGLE_USE_WAYLAND)
+ #    define ANGLE_WEBGPU_HAS_WINDOW_SURFACE_TYPE 0
+ #else
+ #    define ANGLE_WEBGPU_HAS_WINDOW_SURFACE_TYPE 1
+--- a/third_party/angle/src/common/system_utils_posix.cpp
++++ b/third_party/angle/src/common/system_utils_posix.cpp
+@@ -532,4 +532,8 @@
+ 
+     return kb;
+ }
++#if defined(__sefar__)
++// Thread naming is optional and unavailable in the Sefar pthread ABI.
++void SetCurrentThreadName(const char *) {}
++#endif
+ }  // namespace angle
+--- a/base/process/process_posix.cc
++++ b/base/process/process_posix.cc
+@@ -302,6 +302,12 @@
+   _exit(exit_code);
+ }
+ 
++#if BUILDFLAG(IS_SEFAR)
++Process::Priority Process::GetPriority() const {
++  return Priority::kUserBlocking;
++}
++#endif
++
+ bool Process::IsValid() const {
+   return process_ != kNullProcessHandle;
+ }
+--- a/base/system/sys_info_posix.cc
++++ b/base/system/sys_info_posix.cc
+@@ -108,7 +108,16 @@
+ 
+ }  // namespace
+ 
++#if BUILDFLAG(IS_SEFAR)
++#include "base/cpu.h"
++#endif
++
+ namespace base {
++#if BUILDFLAG(IS_SEFAR)
++std::string SysInfo::CPUModelName() {
++  return CPU().cpu_brand();
++}
++#endif
+ 
+ #if !BUILDFLAG(IS_OPENBSD)
+ // static
+--- a/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics.cc
++++ b/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics.cc
+@@ -7,6 +7,19 @@
+ #include "build/build_config.h"
+ 
+ namespace memory_instrumentation {
++
++#if BUILDFLAG(IS_SEFAR)
++// The native ABI does not yet expose per-process memory maps.
++bool OSMetrics::FillOSMemoryDump(base::ProcessHandle, const MemDumpFlagSet&,
++                                 mojom::RawOSMemDump*) {
++  return false;
++}
++
++std::vector<mojom::VmRegionPtr> OSMetrics::GetProcessMemoryMaps(
++    base::ProcessHandle) {
++  return {};
++}
++#endif
+ 
+ // static
+ bool OSMetrics::FillProcessMemoryMaps(base::ProcessHandle handle,
+--- a/services/device/time_zone_monitor/time_zone_monitor.cc
++++ b/services/device/time_zone_monitor/time_zone_monitor.cc
+@@ -10,7 +10,18 @@
+ #include "third_party/icu/source/common/unicode/unistr.h"
+ #include "third_party/icu/source/i18n/unicode/timezone.h"
+ 
++#if BUILDFLAG(IS_SEFAR)
++#include "base/task/sequenced_task_runner.h"
++#endif
++
+ namespace device {
++#if BUILDFLAG(IS_SEFAR)
++// Use ICU's initial zone until Sefar exposes change notifications.
++std::unique_ptr<TimeZoneMonitor> TimeZoneMonitor::Create(
++    scoped_refptr<base::SequencedTaskRunner>) {
++  return base::WrapUnique(new TimeZoneMonitor());
++}
++#endif
+ 
+ TimeZoneMonitor::TimeZoneMonitor()
+     : timezone_(icu::TimeZone::createDefault()) {}
+--- a/gpu/config/gpu_info_collector.cc
++++ b/gpu/config/gpu_info_collector.cc
+@@ -696,7 +696,22 @@
+ 
+ }  // namespace
+ 
++#if BUILDFLAG(IS_SEFAR)
++#include "ui/gl/gl_display.h"
++#endif
++
+ namespace gpu {
++#if BUILDFLAG(IS_SEFAR)
++bool CollectBasicGraphicsInfo(GPUInfo*) {
++  // Sefar's software compositor has no PCI enumeration interface.
++  return false;
++}
++
++bool CollectContextGraphicsInfo(GPUInfo* info) {
++  auto* display = gl::GetDefaultDisplay();
++  return display && CollectGraphicsInfoGL(info, display);
++}
++#endif
+ 
+ bool CollectGraphicsDeviceInfoFromCommandLine(
+     const base::CommandLine* command_line,
+--- a/services/device/generic_sensor/platform_sensor.cc
++++ b/services/device/generic_sensor/platform_sensor.cc
+@@ -5,6 +5,7 @@
+ #include "services/device/generic_sensor/platform_sensor.h"
+ 
+ #include <atomic>
++#include <span>
+ #include <list>
+ #include <utility>
+ 
+@@ -189,8 +190,18 @@
+ void PlatformSensor::WriteToSharedBuffer(const SensorReading& reading) {
+   CHECK(is_active_);
+   reading_buffer_->seqlock.value().WriteBegin();
++#if BUILDFLAG(IS_SEFAR)
++// The surrounding seqlock ensures consistency across lock-free byte accesses.
++// A process-local libatomic lock cannot synchronize shared memory.
++static_assert(std::atomic_ref<std::byte>::is_always_lock_free);
++  auto dst = std::as_writable_bytes(std::span(&reading_buffer_->reading, 1));
++  auto src = std::as_bytes(std::span(&reading, 1));
++  for (size_t i = 0; i < dst.size(); ++i)
++    std::atomic_ref(dst[i]).store(src[i], std::memory_order_relaxed);
++#else
+   std::atomic_ref(reading_buffer_->reading)
+       .store(reading, std::memory_order_relaxed);
++#endif
+   reading_buffer_->seqlock.value().WriteEnd();
+ }
+ 
+--- a/services/device/public/cpp/generic_sensor/sensor_reading_shared_buffer_reader.cc
++++ b/services/device/public/cpp/generic_sensor/sensor_reading_shared_buffer_reader.cc
+@@ -5,6 +5,7 @@
+ #include "services/device/public/cpp/generic_sensor/sensor_reading_shared_buffer_reader.h"
+ 
+ #include <atomic>
++#include <span>
+ #include <utility>
+ 
+ #include "base/memory/ptr_util.h"
+@@ -61,8 +62,19 @@
+     version = buffer->seqlock.value().ReadBegin();
+     // TODO(https://github.com/llvm/llvm-project/issues/118378): Remove
+     // const_cast.
++#if BUILDFLAG(IS_SEFAR)
++// The surrounding seqlock ensures consistency across lock-free byte accesses.
++// A process-local libatomic lock cannot synchronize shared memory.
++static_assert(std::atomic_ref<std::byte>::is_always_lock_free);
++    auto dst = std::as_writable_bytes(std::span(result, 1));
++    auto src = std::as_bytes(std::span(&buffer->reading, 1));
++    for (size_t i = 0; i < src.size(); ++i)
++      dst[i] = std::atomic_ref(const_cast<std::byte&>(src[i])).load(
++          std::memory_order_relaxed);
++#else
+     *result = std::atomic_ref(const_cast<SensorReading&>(buffer->reading))
+                   .load(std::memory_order_relaxed);
++#endif
+   } while (buffer->seqlock.value().ReadRetry(version) &&
+            ++retries < kMaxReadAttemptsCount);
+ 

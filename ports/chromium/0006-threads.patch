@@ -1,0 +1,22 @@
+--- a/base/threading/platform_thread_posix.cc
++++ b/base/threading/platform_thread_posix.cc
+@@ -34,7 +34,9 @@
+ #include "base/posix/can_lower_nice_to.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_SEFAR)
++#include <sys/syscall.h>
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ #include <sys/syscall.h>
+ 
+ #include <atomic>
+@@ -268,6 +270,8 @@
+ #endif
+   }
+   return PlatformThreadId(g_thread_id);
++#elif BUILDFLAG(IS_SEFAR)
++  return PlatformThreadId(static_cast<pid_t>(syscall(__NR_gettid)));
+ #elif BUILDFLAG(IS_ANDROID)
+   // Note: do not cache the return value inside a thread_local variable on
+   // Android (as above). The reasons are:

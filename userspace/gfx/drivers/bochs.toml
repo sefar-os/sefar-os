@@ -1,0 +1,10 @@
+# The display driver for QEMU's and Bochs's standard card (std VGA), signed
+# with the Sefar OS key into /lib/drivers/bochs.sr (scripts/build-initrd.sh).
+[app]
+id = "org.sefar.driver.bochs"
+name = "Bochs display (QEMU std VGA)"
+name_ar = "شاشة Bochs (QEMU std VGA)"
+version = "1.0.0"
+developer = "Sefar OS"
+kind = "display-driver"
+devices = ["1234:1111"]

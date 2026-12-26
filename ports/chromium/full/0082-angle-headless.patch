@@ -1,0 +1,22 @@
+--- a/third_party/angle/gni/angle.gni
++++ b/third_party/angle/gni/angle.gni
+@@ -231,7 +231,8 @@
+   angle_enable_gl =
+       (ozone_platform_drm || ozone_platform_wayland || !is_linux ||
+        ((angle_use_x11 && !is_chromeos) || angle_use_wayland || is_castos)) &&
+-      !is_fuchsia && !angle_is_winuwp && !is_win_arm64 && !is_ios
++      current_os != "sefar" && !is_fuchsia && !angle_is_winuwp &&
++      !is_win_arm64 && !is_ios
+ 
+   angle_enable_vulkan =
+       angle_has_build &&
+@@ -246,7 +247,8 @@
+ 
+   # Disable null backend to save space for official build.
+   angle_enable_null = !is_official_build
+-  angle_enable_gl_desktop_backend = !is_android && !is_ios
++  angle_enable_gl_desktop_backend =
++      current_os != "sefar" && !is_android && !is_ios
+ 
+   angle_enable_metal = is_apple
+ 

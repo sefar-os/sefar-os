@@ -1,0 +1,68 @@
+--- a/base/process/launch_posix.cc
++++ b/base/process/launch_posix.cc
+@@ -291,6 +291,57 @@
+ Process LaunchProcess(const std::vector<std::string>& argv,
+                       const LaunchOptions& options) {
+   TRACE_EVENT0("base", "LaunchProcess");
++#if BUILDFLAG(IS_SEFAR)
++  // Spawn atomically. Never run a pre-exec callback in the browser process.
++  if (argv.empty() || !options.current_directory.empty() ||
++      !options.environment.empty() || options.clear_environment ||
++      options.pre_exec_delegate || options.maximize_rlimits ||
++      options.new_process_group) {
++    errno = ENOTSUP;
++    return Process();
++  }
++  const std::string& path =
++      options.real_path.empty() ? argv.front() : options.real_path.value();
++  if (path.empty() || path.front() != '/' || path.find('\0') != std::string::npos) {
++    errno = EINVAL;
++    return Process();
++  }
++  std::string packed;
++  for (const auto& arg : argv) {
++    if (arg.find('\0') != std::string::npos || arg.size() >= 4096 - packed.size()) {
++      errno = EINVAL;
++      return Process();
++    }
++    packed.append(arg);
++    packed.push_back('\0');
++  }
++  struct Mapping {
++    uint32_t source;
++    uint32_t destination;
++  };
++  static_assert(sizeof(Mapping) == 8);
++  std::vector<Mapping> mappings;
++  for (auto [source, dest] : options.fds_to_remap) {
++    if (source < 0 || dest < 0) {
++      errno = EBADF;
++      return Process();
++    }
++    mappings.push_back({static_cast<uint32_t>(source),
++                        static_cast<uint32_t>(dest)});
++  }
++  const long call = options.sefar_worker ? __NR_spawn_worker : __NR_spawn_fds;
++  pid_t pid = static_cast<pid_t>(syscall(call, path.data(), path.size(),
++      packed.data(), packed.size(), mappings.data(), mappings.size()));
++  if (pid < 0) {
++    return Process();
++  }
++  if (options.wait) {
++    ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
++    pid_t result = HANDLE_EINTR(waitpid(pid, nullptr, 0));
++    DPCHECK(result == pid);
++  }
++  return Process(pid);
++#else
+ 
+   InjectiveMultimap fd_shuffle1;
+   InjectiveMultimap fd_shuffle2;
+@@ -545,6 +596,7 @@
+   }
+ 
+   return Process(pid);
++#endif  // BUILDFLAG(IS_SEFAR)
+ }
+ 
+ void RaiseProcessToHighPriority() {

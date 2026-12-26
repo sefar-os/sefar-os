@@ -1,0 +1,32 @@
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/threading/platform_thread_ref.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/threading/platform_thread_ref.h
+@@ -48,7 +48,7 @@
+ 
+   bool is_null() const { return id_ == 0; }
+ 
+-#if PA_BUILDFLAG(IS_APPLE)
++#if PA_BUILDFLAG(IS_APPLE) || defined(__sefar__)
+   template <typename Hasher>
+   size_t hash_value() const {
+     return Hasher()(reinterpret_cast<uintptr_t>(id_));
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/time/time_now_posix.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/time/time_now_posix.cc
+@@ -67,6 +67,10 @@
+ 
+ namespace subtle {
+ Time TimeNowIgnoringOverride() {
++#if defined(__sefar__)
++  return Time() + Microseconds(ClockNow(CLOCK_REALTIME) +
++                               Time::kMicrosecondsFromWindowsToUnixEpoch);
++#else
+   struct timeval tv;
+   struct timezone tz = {0, 0};  // UTC
+   PA_BASE_CHECK(gettimeofday(&tv, &tz) == 0);
+@@ -76,6 +80,7 @@
+   return Time() +
+          Microseconds((tv.tv_sec * Time::kMicrosecondsPerSecond + tv.tv_usec) +
+                       Time::kMicrosecondsFromWindowsToUnixEpoch);
++#endif
+ }
+ 
+ Time TimeNowFromSystemTimeIgnoringOverride() {

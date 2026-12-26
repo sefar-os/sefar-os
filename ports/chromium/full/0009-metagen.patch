@@ -1,0 +1,31 @@
+--- a/v8/tools/metagen/compile_flags.py
++++ b/v8/tools/metagen/compile_flags.py
+@@ -202,7 +202,11 @@
+       proc = subprocess.run(
+           [
+               gn, "desc", "-q", "--root=" + source_root, tmp_dir, target_label,
+-              "--format=json"
++              "--format=json",
++              *(["--root-target=//v8:d8", "--root-pattern=//v8:d8"]
++                if os.environ.get("SEFAR_D8") == "1" else
++                ["--root-target=//sefar:browser", "--root-pattern=//sefar:browser"]
++                if os.path.basename(build_dir) == "headless" else [])
+           ],
+           cwd=source_root,
+           capture_output=True,
+@@ -264,6 +266,15 @@
+     flags.append(f"-I{abs_inc}")
+   cflags = (fields.get("cflags") or []) + (fields.get("cflags_cc") or [])
+   flags += cflags
++  if "--target=x86_64-unknown-sefar" in cflags:
++    # Mirror the target include paths injected by toolchain.sh. Keep the
++    # snapshot generator on its host SDK, even in a cross build.
++    headers = os.path.join(os.environ["SEFAR_SYSROOT"], "include")
++    if "-nostdinc++" not in cflags:
++      flags += ["-isystem", os.path.join(headers, "c++", "v1")]
++    flags += ["-D__sefar__", "-nostdinc", "-isystem", headers,
++              "-isystem", os.path.join(os.environ["LLVM"], "..", "lib",
++                                      "clang", "24", "include")]
+ 
+   # Drop plugin chains (-Xclang -add-plugin ...), backend-only (-mllvm),
+   # and sanitizer/coverage/crash-dir flags libclang can't honor under

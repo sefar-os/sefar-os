@@ -1,0 +1,113 @@
+name: Firefox
+
+# Run by hand (Actions -> Firefox -> Run workflow): it takes long and
+# downloads about 150 packages from Debian. It installs GTK 3 and Firefox
+# ESR with Sefar OS's apt inside QEMU, opens a blue test page and waits
+# until the screen shows its colour; screenshots and logs are kept.
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long the test may run in QEMU (minutes)"
+        default: "50"
+
+jobs:
+  firefox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install QEMU, OVMF, image tools, musl and Debian's keys
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 ovmf xorriso dosfstools mtools python3 musl-tools sqlite3 \
+            unzip gzip xz-utils gpgv debian-archive-keyring
+
+      - name: Use KVM if the runner has it
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          if [ -w /dev/kvm ]; then
+            echo "ACCEL=kvm" >> "$GITHUB_ENV"
+            echo "KVM: yes (the guest runs on the runner's processor)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "KVM: no (QEMU translates every instruction: slow)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          nproc; grep -m1 'model name' /proc/cpuinfo
+
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show
+
+      - name: Cache cargo builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            kernel/target
+            userspace/target
+          key: cargo-${{ hashFiles('rust-toolchain.toml', 'kernel/Cargo.lock', 'userspace/Cargo.lock') }}
+
+      - name: Cache the ported programs (sources and builds)
+        uses: actions/cache@v4
+        with:
+          path: build/ports
+          key: ports-${{ hashFiles('scripts/fetch-ports.sh', 'scripts/build-*.sh') }}
+
+      - name: Debian base files (glibc, bash, coreutils, gpgv, keys), signatures checked
+        run: ./scripts/fetch-debian.sh
+
+      - name: Build the test image (only the GTK and Firefox tests)
+        run: |
+          GTK_REPO=https://deb.debian.org/debian KTEST_ONLY="installed by apt" \
+            make iso FEATURES=ktest BOOT_MENU_TIMEOUT=0
+
+      - name: Install GTK and Firefox in QEMU, open the blue page
+        id: run
+        continue-on-error: true
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=50 ;; esac
+          truncate -s 6G build/ff-disk.img
+          rm -f build/qemu-monitor.sock
+          python3 -I scripts/qemu-screens.py build/qemu-monitor.sock build/screens 20 \
+            > build/screens.log 2>&1 &
+          set +e
+          TIMEOUT=$(( MINUTES * 60 )) NET=1 DISK=build/ff-disk.img \
+            ./scripts/test-boot.sh build/sefar-os.iso -m 4G -smp "$(nproc)" \
+            -monitor unix:build/qemu-monitor.sock,server,nowait
+          code=$?
+          wait   # the last screenshots
+          exit $code
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            if [ "${{ steps.run.outcome }}" = success ]; then
+              echo "## Firefox drew the blue page"
+            else
+              echo "## Firefox did not draw the blue page (see the log and screenshots)"
+            fi
+            echo '```'
+            grep -a -E '^\[ktest\]|killed|panicked|\[exception\]|install:' build/test-boot.log | tail -40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-screens-and-logs
+          path: |
+            build/screens/*.png
+            build/test-boot.log
+            build/screens.log
+
+      - name: Fail if Firefox did not draw the page
+        if: steps.run.outcome != 'success'
+        run: exit 1

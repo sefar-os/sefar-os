@@ -1,0 +1,160 @@
+--- a/third_party/swiftshader/src/Reactor/BUILD.gn
++++ b/third_party/swiftshader/src/Reactor/BUILD.gn
+@@ -92,7 +92,7 @@
+     if (is_win) {
+       include_dirs +=
+           [ "../../third_party/llvm-subzero/build/Windows/include/" ]
+-    } else if (is_linux || is_chromeos) {
++    } else if (is_linux || is_chromeos || current_os == "sefar") {
+       include_dirs += [ "../../third_party/llvm-subzero/build/Linux/include/" ]
+     } else if (is_fuchsia) {
+       include_dirs +=
+--- a/third_party/swiftshader/third_party/llvm-subzero/build/Linux/include/llvm/Config/config.h
++++ b/third_party/swiftshader/third_party/llvm-subzero/build/Linux/include/llvm/Config/config.h
+@@ -445,3 +445,11 @@
+ /* #undef strdup */
+ 
+ #endif
++
++#ifdef __sefar__
++#undef HAVE_MALLINFO
++#undef HAVE_MALLINFO2
++#undef HAVE_EXECINFO_H
++#undef HAVE_BACKTRACE
++#undef HAVE_LSEEK64
++#endif
+--- a/third_party/swiftshader/third_party/subzero/src/IceTargetLowering.cpp
++++ b/third_party/swiftshader/third_party/subzero/src/IceTargetLowering.cpp
+@@ -48,6 +48,7 @@
+ //       createTargetHeaderLowering(Ice::GlobalContext *);
+ //   void staticInit(::Ice::GlobalContext *);
+ // }
++#undef SUBZERO_TARGET
+ #define SUBZERO_TARGET(X)                                                      \
+   namespace X {                                                                \
+   std::unique_ptr<::Ice::TargetLowering>                                       \
+@@ -258,6 +259,7 @@
+   switch (Target) {
+   default:
+     badTargetFatalError(Target);
++#undef SUBZERO_TARGET
+ #define SUBZERO_TARGET(X)                                                      \
+   case TARGET_LOWERING_CLASS_FOR(X):                                           \
+     return ::X::createTargetLowering(Func);
+@@ -272,6 +274,7 @@
+   switch (Target) {
+   default:
+     badTargetFatalError(Target);
++#undef SUBZERO_TARGET
+ #define SUBZERO_TARGET(X)                                                      \
+   case TARGET_LOWERING_CLASS_FOR(X): {                                         \
+     static bool InitGuard##X = false;                                          \
+@@ -291,6 +294,7 @@
+   switch (Target) {
+   default:
+     return false;
++#undef SUBZERO_TARGET
+ #define SUBZERO_TARGET(X)                                                      \
+   case TARGET_LOWERING_CLASS_FOR(X):                                           \
+     return ::X::shouldBePooled(C);
+@@ -304,6 +308,7 @@
+   switch (Target) {
+   default:
+     return ::Ice::IceType_void;
++#undef SUBZERO_TARGET
+ #define SUBZERO_TARGET(X)                                                      \
+   case TARGET_LOWERING_CLASS_FOR(X):                                           \
+     return ::X::getPointerType();
+@@ -945,6 +950,7 @@
+   switch (Target) {
+   default:
+     badTargetFatalError(Target);
++#undef SUBZERO_TARGET
+ #define SUBZERO_TARGET(X)                                                      \
+   case TARGET_LOWERING_CLASS_FOR(X):                                           \
+     return ::X::createTargetDataLowering(Ctx);
+@@ -1072,6 +1078,7 @@
+   switch (Target) {
+   default:
+     badTargetFatalError(Target);
++#undef SUBZERO_TARGET
+ #define SUBZERO_TARGET(X)                                                      \
+   case TARGET_LOWERING_CLASS_FOR(X):                                           \
+     return ::X::createTargetHeaderLowering(Ctx);
+--- a/third_party/swiftshader/third_party/llvm-subzero/lib/Support/Unix/Signals.inc
++++ b/third_party/swiftshader/third_party/llvm-subzero/lib/Support/Unix/Signals.inc
+@@ -107,7 +107,7 @@
+   struct sigaction NewHandler;
+ 
+   NewHandler.sa_handler = SignalHandler;
+-  NewHandler.sa_flags = SA_NODEFER | SA_RESETHAND | SA_ONSTACK;
++  NewHandler.sa_flags = static_cast<int>(SA_NODEFER | SA_RESETHAND | SA_ONSTACK);
+   sigemptyset(&NewHandler.sa_mask);
+ 
+   // Install the new handler, save the old one in RegisteredSignalInfo.
+--- a/third_party/swiftshader/src/System/Timer.cpp
++++ b/third_party/swiftshader/src/System/Timer.cpp
+@@ -13,6 +13,9 @@
+ // limitations under the License.
+ 
+ #include "Timer.hpp"
++#if defined(__sefar__)
++# include <time.h>
++#endif
+ 
+ #if !defined(__i386__) && defined(_M_IX86)
+ #	define __i386__ 1
+@@ -49,6 +52,8 @@
+ {
+ #if defined(_WIN32)
+ 	return (double)counter() / (double)frequency();
++#elif defined(__sefar__)
++	return (double)counter() / 1000000.0;
+ #else
+ 	timeval t;
+ 	gettimeofday(&t, 0);
+@@ -80,6 +85,10 @@
+ 	int64_t counter;
+ 	QueryPerformanceCounter((LARGE_INTEGER *)&counter);
+ 	return counter;
++#elif defined(__sefar__)
++	timespec t{};
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec * 1000000 + t.tv_nsec / 1000;
+ #else
+ 	timeval t;
+ 	gettimeofday(&t, 0);
+--- a/third_party/swiftshader/third_party/marl/src/thread.cpp
++++ b/third_party/swiftshader/third_party/marl/src/thread.cpp
+@@ -444,7 +444,7 @@
+   pthread_setname_np(name);
+ #elif defined(__FreeBSD__)
+   pthread_set_name_np(pthread_self(), name);
+-#elif !defined(__Fuchsia__) && !defined(__EMSCRIPTEN__)
++#elif !defined(__sefar__) && !defined(__Fuchsia__) && !defined(__EMSCRIPTEN__)
+   pthread_setname_np(pthread_self(), name);
+ #endif
+ 
+--- a/third_party/swiftshader/third_party/marl/src/memory.cpp
++++ b/third_party/swiftshader/third_party/marl/src/memory.cpp
+@@ -19,7 +19,7 @@
+ 
+ #include <cstring>
+ 
+-#if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
++#if defined(__sefar__) || defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+ #include <sys/mman.h>
+ #include <unistd.h>
+ namespace {
+--- a/third_party/swiftshader/include/vulkan/vulkan_hpp_macros.hpp
++++ b/third_party/swiftshader/include/vulkan/vulkan_hpp_macros.hpp
+@@ -82,6 +82,9 @@
+ #  define VULKAN_HPP_STATIC_ASSERT static_assert
+ #endif
+ 
++#if defined(__sefar__) && !defined(VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL)
++#  define VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL 0
++#endif
+ #if !defined( VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL )
+ #  define VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL 1
+ #endif

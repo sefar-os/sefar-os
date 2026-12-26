@@ -1,0 +1,39 @@
+--- a/src/header/netdb/lookup.rs
++++ b/src/header/netdb/lookup.rs
+@@ -45,7 +45,7 @@
+ 
+ fn get_cached_dns_server() -> Result<u32, Errno> {
+     let cached = CACHED_DNS_IP.get();
+-    if cached != 0 {
++    if !cfg!(target_os = "sefar") && cached != 0 {
+         return Ok(cached);
+     }
+ 
+--- a/src/header/netdb/mod.rs
++++ b/src/header/netdb/mod.rs
+@@ -24,7 +24,24 @@
+     platform::types::{c_char, c_int, c_void, uint32_t},
+ };
+ 
+-#[cfg(any(target_os = "linux", target_os = "sefar"))]
++#[cfg(target_os = "sefar")]
++pub mod sys {
++    use alloc::string::{String, ToString};
++    use crate::error::Errno;
++    use crate::header::errno::ENETUNREACH;
++
++    pub fn get_dns_server() -> Result<String, Errno> {
++        let mut info = [0u64; 13];
++        // SAFETY: NETINFO writes exactly 13 words to this writable array.
++        let ret = unsafe { sc::syscall1(sc::nr::NETINFO, info.as_mut_ptr() as usize) };
++        if ret != 0 || info[3] == 0 || info[8] == 0 {
++            return Err(Errno(ENETUNREACH).sync());
++        }
++        Ok(core::net::Ipv4Addr::from(info[3] as u32).to_string())
++    }
++}
++
++#[cfg(target_os = "linux")]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 

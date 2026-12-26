@@ -1,0 +1,16 @@
+--- a/third_party/farmhash/src/src/farmhash.cc
++++ b/third_party/farmhash/src/src/farmhash.cc
+@@ -164,6 +164,13 @@
+ #define bswap_32(x) bswap32(x)
+ #define bswap_64(x) bswap64(x)
+ #endif
++
++#elif defined(__sefar__)
++
++#undef bswap_32
++#undef bswap_64
++#define bswap_32(x) __builtin_bswap32(x)
++#define bswap_64(x) __builtin_bswap64(x)
+ 
+ #elif defined(__HAIKU__)
+ 

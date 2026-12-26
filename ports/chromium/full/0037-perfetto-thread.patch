@@ -1,0 +1,48 @@
+--- a/third_party/perfetto/include/perfetto/base/thread_utils.h
++++ b/third_party/perfetto/include/perfetto/base/thread_utils.h
+@@ -33,7 +33,7 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ #elif PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
+-    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID)
++    PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID) || defined(__sefar__)
+ #include <sys/syscall.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+@@ -53,7 +53,7 @@
+ inline PlatformThreadId GetThreadId() {
+   return gettid();
+ }
+-#elif PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX)
++#elif PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || defined(__sefar__)
+ using PlatformThreadId = pid_t;
+ inline PlatformThreadId GetThreadId() {
+   return static_cast<pid_t>(syscall(__NR_gettid));
+--- a/third_party/perfetto/src/base/time.cc
++++ b/third_party/perfetto/src/base/time.cc
+@@ -26,6 +26,10 @@
+ #include <windows.h>
+ #else
+ #include <unistd.h>
++#if defined(__sefar__)
++#include <errno.h>
++#include <time.h>
++#endif
+ #endif
+ 
+ namespace perfetto {
+@@ -178,7 +182,14 @@
+ #else  // PERFETTO_BUILDFLAG(PERFETTO_OS_WIN)
+ 
+ void SleepMicroseconds(unsigned interval_us) {
++#if defined(__sefar__)
++  timespec delay{static_cast<time_t>(interval_us / 1000000),
++                 static_cast<long>(interval_us % 1000000) * 1000};
++  while (::nanosleep(&delay, &delay) != 0 && errno == EINTR) {
++  }
++#else
+   ::usleep(static_cast<useconds_t>(interval_us));
++#endif
+ }
+ 
+ void InitializeTime() {}

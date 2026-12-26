@@ -1,0 +1,23 @@
+--- a/src/platform/sefar/mod.rs
++++ b/src/platform/sefar/mod.rs
+@@ -779,14 +779,17 @@
+         new_path: CStr,
+         flags: c_uint,
+     ) -> Result<()> {
++        // Sefar's call has no flags. rename and renameat come here with none.
++        if flags != 0 {
++            return Err(Errno(crate::header::errno::EINVAL));
++        }
+         e_raw(unsafe {
+             syscall!(
+-                RENAMEAT2,
++                RENAMEAT,
+                 old_dir,
+                 old_path.as_ptr(),
+                 new_dir,
+-                new_path.as_ptr(),
+-                flags
++                new_path.as_ptr()
+             )
+         })
+         .map(|_| ())

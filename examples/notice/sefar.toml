@@ -1,0 +1,10 @@
+# An app that tells the person something. Read by ssdk and by the system.
+[app]
+id = "org.sefar.notice"
+name = "Tell me"
+name_ar = "أخبرني"
+version = "1.0.0"
+developer = "Sefar OS"
+# What the app may use besides its own window: nothing. A notice needs no
+# permission: the person turns an app's off in Settings.
+permissions = []

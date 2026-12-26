@@ -1,0 +1,24 @@
+// Copyright (c) 2026 NET SERVICE OGX. Created by MIMMI MOHAMMED ELDJILALI.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+module sefar.mojom;
+
+import "mojo/public/mojom/base/big_buffer.mojom";
+import "sandbox/policy/mojom/sandbox.mojom";
+import "ui/gfx/geometry/mojom/geometry.mojom";
+
+// Reads one PDF file and draws its pages. The file comes from the web: this
+// runs without files, network or windows of its own.
+[ServiceSandbox=sandbox.mojom.Sandbox.kService]
+interface PdfPages {
+  // The size of every page in points. Empty: not a PDF, or damaged.
+  // `locked`: it asks for a password, and `password` is not it.
+  Open(mojo_base.mojom.BigBuffer file, string password)
+      => (bool locked, array<gfx.mojom.SizeF> pages);
+
+  // A page as a PNG picture, `width` pixels wide. Empty: it failed.
+  Draw(uint32 page, uint32 width) => (mojo_base.mojom.BigBuffer png);
+
+  // The text of a page.
+  Text(uint32 page) => (string text);
+};

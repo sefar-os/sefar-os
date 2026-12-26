@@ -1,0 +1,41 @@
+--- a/build/config/clang/BUILD.gn
++++ b/build/config/clang/BUILD.gn
+@@ -178,7 +178,9 @@
+ }
+ 
+ template("clang_lib") {
+-  if (!defined(invoker.libname) || is_wasm) {
++  # Sefar links compiler builtins through relibc's static archive.
++  # Host clang runtime archives do not target the Sefar ABI.
++  if (!defined(invoker.libname) || is_wasm || is_sefar) {
+     not_needed(invoker, "*")
+ 
+     config(target_name) {
+--- a/build/config/c++/c++.gni
++++ b/build/config/c++/c++.gni
+@@ -116,7 +116,10 @@
+ # The saigo libc++ is distinct from the custom hermetic libc++. However, since
+ # the Chrome team controls the saigo toolchain, it is safe to unconditionally
+ # enable libc++ hardening there as well.
+-use_safe_libcxx = use_custom_libcxx && enable_safe_libcxx
++# The Sefar sysroot and the macOS host both provide LLVM libc++.
++# Request the same extensive header hardening as Chromium's bundled build.
++use_safe_libcxx = enable_safe_libcxx &&
++                  (use_custom_libcxx || (target_os == "sefar" && (is_sefar || is_mac)))
+ 
+ # libc++abi needs to be exported from executables to be picked up by shared
+ # libraries on certain instrumented builds.
+--- a/build/config/compiler_cpu_abi.gn
++++ b/build/config/compiler_cpu_abi.gn
+@@ -48,7 +48,10 @@
+ if ((is_posix && !is_apple) || is_fuchsia) {
+   # simplicity we always explicitly set the architecture.
+   if (current_cpu == "x64") {
+-    if (is_clang && !is_android && !is_fuchsia && !is_chromeos_device) {
++    if (is_sefar) {
++      cpu_abi_cflags += [ "--target=x86_64-unknown-sefar" ]
++      cpu_abi_ldflags += [ "--target=x86_64-unknown-sefar" ]
++    } else if (is_clang && !is_android && !is_fuchsia && !is_chromeos_device) {
+       cpu_abi_cflags += [ "--target=x86_64-unknown-linux-gnu" ]
+       cpu_abi_ldflags += [ "--target=x86_64-unknown-linux-gnu" ]
+     } else {

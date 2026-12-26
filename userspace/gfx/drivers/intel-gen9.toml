@@ -1,0 +1,13 @@
+# The display driver for Intel UHD Graphics 630 (Comet Lake desktop,
+# docs/intel-gen9-plan.md): the firmware's picture, smaller sizes enlarged
+# by the card, copies and the pointer by the card where VT-d holds it. Signed with the Sefar
+# OS key into build/drivers/intel-gen9.sr (scripts/build-driver.sh) and
+# installed from a file into /disk/drivers, not part of the system image.
+[app]
+id = "org.sefar.driver.intel-gen9"
+name = "Intel UHD Graphics 630"
+name_ar = "Intel UHD Graphics 630"
+version = "0.5.0"
+developer = "Sefar OS"
+kind = "display-driver"
+devices = ["8086:9BC8"]

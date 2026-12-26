@@ -1,0 +1,17 @@
+/target
+/kernel/target
+/build
+/userspace/target
+.DS_Store
+.venv/
+tools/ai-proxy/token
+__pycache__/
+/crates/*/target
+/tools/*/target
+/boot/sefar-boot/target
+# Apps built with ssdk: their builds and their link to the SDK folder.
+/examples/*/target
+/examples/*/out
+/examples/*/.sefar-sdk
+# its name before 0.60.0 (ssdk was msdk)
+/examples/*/.miux-sdk

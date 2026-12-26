@@ -1,0 +1,18 @@
+--- a/content/browser/gpu/gpu_data_manager_impl_private.cc
++++ b/content/browser/gpu/gpu_data_manager_impl_private.cc
+@@ -1220,6 +1220,15 @@
+ }
+ 
+ bool GpuDataManagerImplPrivate::IsGpuCompositingDisabled() const {
++#if BUILDFLAG(IS_SEFAR)
++  // Nothing else reads this switch any more. Without it every picture of a
++  // window is put together by the software Vulkan that WebGL needs, and read
++  // back whole.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "disable-gpu-compositing")) {
++    return true;
++  }
++#endif
+   return disable_gpu_compositing_ || !HardwareAccelerationEnabled();
+ }
+ 

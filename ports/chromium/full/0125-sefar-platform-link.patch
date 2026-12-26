@@ -1,0 +1,106 @@
+--- a/third_party/libjpeg_turbo/BUILD.gn
++++ b/third_party/libjpeg_turbo/BUILD.gn
+@@ -162,7 +162,7 @@
+       }
+     } else if (is_mac || is_ios) {
+       defines += [ "MACHO" ]
+-    } else if (is_linux || is_android || is_fuchsia || is_chromeos) {
++    } else if (is_linux || is_android || is_fuchsia || is_chromeos || is_sefar) {
+       defines += [ "ELF" ]
+     }
+   }
+--- a/third_party/ffmpeg/BUILD.gn
++++ b/third_party/ffmpeg/BUILD.gn
+@@ -398,9 +398,13 @@
+       # librt for clock_gettime on precise
+       libs += [
+         "m",
+-        "z",
+         "rt",
+       ]
++      if (is_sefar) {
++        deps += [ "//third_party/zlib" ]
++      } else {
++        libs += [ "z" ]
++      }
+     }
+     if (is_component_ffmpeg) {
+       # Export all symbols when building as component.
+--- a/third_party/expat/BUILD.gn
++++ b/third_party/expat/BUILD.gn
+@@ -73,6 +73,9 @@
+     } else {
+       defines += [ "HAVE_EXPAT_CONFIG_H" ]
+       sources += [ "src/expat/lib/random_dev_urandom.c" ]
++      if (is_sefar) {
++        sources += [ "src/expat/lib/random_getrandom.c" ]
++      }
+     }
+   }
+ }
+--- a/ui/base/BUILD.gn
++++ b/ui/base/BUILD.gn
+@@ -570,7 +570,7 @@
+     deps += [ "//ui/events" ]
+   }
+ 
+-  if (use_aura && (is_linux || is_chromeos)) {
++  if (use_aura && (is_linux || is_chromeos) || is_sefar) {
+     sources += [ "resource/resource_bundle_auralinux.cc" ]
+   }
+ 
+--- a/ui/base/idle/BUILD.gn
++++ b/ui/base/idle/BUILD.gn
+@@ -61,7 +61,7 @@
+     deps += [ "//ui/gfx" ]
+   }
+ 
+-  if (is_fuchsia) {
++  if (is_fuchsia || is_sefar) {
+     sources += [ "idle_fuchsia.cc" ]
+   }
+ 
+--- a/ui/shell_dialogs/BUILD.gn
++++ b/ui/shell_dialogs/BUILD.gn
+@@ -47,7 +47,7 @@
+     "//url",
+   ]
+ 
+-  if (is_chromeos || is_castos) {
++  if (is_chromeos || is_castos || is_sefar) {
+     sources += [ "shell_dialog_stub.cc" ]
+   }
+ 
+--- a/ui/gfx/BUILD.gn
++++ b/ui/gfx/BUILD.gn
+@@ -418,7 +418,7 @@
+       deps += [ "//third_party/harfbuzz" ]
+     }
+ 
+-    if (is_android || is_fuchsia || is_ios) {
++    if (is_android || is_fuchsia || is_ios || is_sefar) {
+       sources += [
+         "font_fallback_skia.cc",
+         "font_render_params_skia.cc",
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -3483,7 +3483,7 @@
+   # NOTE: Fuchsia depends on this class, but probably shouldn't, as it doesn't
+   # support extensions.
+   if (is_win || is_apple || is_linux || is_chromeos || is_desktop_android ||
+-      is_fuchsia) {
++      is_fuchsia || is_sefar) {
+     sources += [
+       "service_worker/service_worker_usb_delegate_observer.cc",
+       "service_worker/service_worker_usb_delegate_observer.h",
+--- a/headless/lib/browser/headless_content_browser_client.h
++++ b/headless/lib/browser/headless_content_browser_client.h
+@@ -49,7 +49,7 @@
+   CreateDevToolsManagerDelegate() override;
+   content::GeneratedCodeCacheSettings GetGeneratedCodeCacheSettings(
+       content::BrowserContext* context) override;
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+   void GetAdditionalMappedFilesForChildProcess(
+       const base::CommandLine& command_line,
+       int child_process_id,

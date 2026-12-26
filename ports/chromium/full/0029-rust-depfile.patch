@@ -1,0 +1,32 @@
+--- a/build/rust/gni_impl/rustc_wrapper.py
++++ b/build/rust/gni_impl/rustc_wrapper.py
+@@ -179,7 +179,9 @@
+     lhs_file = m.group(1)
+     rhs_group = m.group(2)
+     if rhs_group:
+-        rhs_files = rhs_group.split()
++        # rustc escapes spaces in make-style depfiles, including OUT_DIR.
++        rhs_files = [p.replace(r'\ ', ' ') for p in
++                     re.split(r'(?<!\\)\s+', rhs_group.strip())]
+     else:
+         rhs_files = []
+ 
+@@ -187,7 +189,7 @@
+     rhs_files = [normalize_path(f, abs_build_root) for f in rhs_files]
+ 
+     if rhs_files:
+-        rhs_files = " ".join(rhs_files)
++        rhs_files = " ".join(p.replace(' ', r'\ ') for p in rhs_files)
+         return f"{lhs_file}: {rhs_files}"
+     else:
+         return f"{lhs_file}:"
+@@ -210,7 +212,8 @@
+     if m and m.group(2):
+         files = m.group(2)
+         found_files = {
+-            normalize_path(f, abs_build_root): f for f in files.split()
++            normalize_path(f.replace(r'\ ', ' '), abs_build_root): f
++            for f in re.split(r'(?<!\\)\s+', files.strip())
+         }
+     # Get which ones are not listed in GN.
+     missing_files = found_files.keys() - sources

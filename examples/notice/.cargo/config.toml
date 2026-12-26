@@ -1,0 +1,8 @@
+# Sefar OS programs: x86-64 without an operating system under Rust's core
+# library, at a fixed address (the SDK's link script). For `cargo check`
+# and editors; `ssdk build` uses these settings whatever this file says.
+[build]
+target = "x86_64-unknown-none"
+
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-Tuser.ld", "-C", "link-arg=-no-pie"]

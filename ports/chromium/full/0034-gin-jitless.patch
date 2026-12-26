@@ -1,0 +1,13 @@
+--- a/gin/v8_initializer.cc
++++ b/gin/v8_initializer.cc
+@@ -573,6 +573,10 @@
+     SetFeatureFlags();
+   }
+   SetFlags(mode, js_command_line_flags);
++#if BUILDFLAG(IS_SEFAR)
++  // The native kernel enforces W^X. Match the standalone d8 interpreter.
++  SetV8Flags("--jitless");
++#endif
+ 
+   v8::V8::InitializePlatform(V8Platform::Get());
+ 

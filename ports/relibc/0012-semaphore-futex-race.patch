@@ -1,0 +1,30 @@
+--- a/src/sync/semaphore.rs
++++ b/src/sync/semaphore.rs
+@@ -62,17 +62,24 @@
+                 return Ok(());
+             }
+             // value must be zero
+-            if let Some(timeout) = timeout_opt {
++            let result = if let Some(timeout) = timeout_opt {
+                 let relative = match clock_id {
+                     // FUTEX expect monotonic clock
+                     CLOCK_MONOTONIC => timeout.clone(),
+                     CLOCK_REALTIME => timespec_realtime_to_monotonic(timeout)?,
+                     _ => return Err(Errno(errno::EINVAL)),
+                 };
+-                unsafe { Sys::futex_wait(self.count.ptr(), 0, Some(&relative))? };
++                unsafe { Sys::futex_wait(self.count.ptr(), 0, Some(&relative)) }
+             } else {
+                 // Use futex to wait for the next change, without a timeout
+-                unsafe { Sys::futex_wait(self.count.ptr(), 0, None)? };
++                unsafe { Sys::futex_wait(self.count.ptr(), 0, None) }
++            };
++            // A post between try_wait and FUTEX_WAIT_BITSET changes the
++            // expected word. EAGAIN means retry the atomic decrement, not
++            // that the caller acquired a permit. Keep the original deadline.
++            match result {
++                Ok(()) | Err(Errno(errno::EAGAIN)) => continue,
++                Err(e) => return Err(e),
+             }
+         }
+     }

@@ -1,0 +1,16 @@
+--- a/build/config/mac/BUILD.gn
++++ b/build/config/mac/BUILD.gn
+@@ -107,7 +107,12 @@
+ # mac toolchains depend on it. use_system_xcode implies host_os == "mac",
+ # while default_toolchain could be any platform (think mac->win cross builds).
+ # So make the host toolchain the canonical one.
+-if (use_system_xcode && current_toolchain == host_toolchain) {
++if (target_os == "sefar" && sefar_clt_sdk != "") {
++  # CLT uses the absolute SDK directory. Its Mach definitions are ordinary
++  # source inputs, not generated files under xcode_links in the output tree.
++  group("sdk_inputs") {
++  }
++} else if (use_system_xcode && current_toolchain == host_toolchain) {
+   action("sdk_inputs") {
+     script = "//build/noop.py"
+     outputs = [

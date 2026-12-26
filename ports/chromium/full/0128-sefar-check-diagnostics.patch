@@ -1,0 +1,32 @@
+--- a/base/check.cc
++++ b/base/check.cc
+@@ -17,6 +17,9 @@
+ #include "base/notreached.h"
+ #include "base/thread_annotations.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_SEFAR) && defined(DCHECK_ALWAYS_ON)
++#include <unwind.h>
++#endif
+ 
+ namespace logging {
+ 
+@@ -386,6 +389,19 @@
+   // TODO(pbos): Make this output CHECK instead of Check.
+   log_message->stream() << "Check failed: " << condition
+                         << kCheckFailureMessageSeparator;
++#if BUILDFLAG(IS_SEFAR) && defined(DCHECK_ALWAYS_ON)
++  log_message->stream() << __builtin_return_address(0);
++  // Capture PCs without relying on glibc execinfo or frame pointers.
++  struct Frames {
++    std::ostream* output;
++    unsigned left;
++  } frames{&log_message->stream(), 16};
++  _Unwind_Backtrace([](_Unwind_Context* ctx, void* arg) {
++    auto& f = *static_cast<Frames*>(arg);
++    *f.output << ' ' << reinterpret_cast<void*>(_Unwind_GetIP(ctx));
++    return --f.left ? _URC_NO_REASON : _URC_END_OF_STACK;
++  }, &frames);
++#endif
+   return CheckNoreturnError(log_message);
+ }
+ 

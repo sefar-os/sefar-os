@@ -1,0 +1,15 @@
+[package]
+name = "sefar-system-update"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Updates of Sefar OS: the signed .update file and the two versions on the boot partition (no_std + alloc; docs/system-update-plan.md)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tls = { path = "../tls" }
+
+[profile.test]
+opt-level = 2

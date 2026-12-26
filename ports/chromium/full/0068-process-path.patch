@@ -1,0 +1,14 @@
+--- a/base/base_paths_posix.cc
++++ b/base/base_paths_posix.cc
+@@ -39,7 +39,10 @@
+   switch (key) {
+     case FILE_EXE:
+     case FILE_MODULE: {  // TODO(evanm): is this correct?
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_SEFAR)
++      return ReadSymbolicLink(FilePath("/proc/self/exe"), result) &&
++             result->IsAbsolute();
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+       FilePath bin_dir;
+       if (!ReadSymbolicLink(FilePath(kProcSelfExe), &bin_dir)) {
+         NOTREACHED() << "Unable to resolve " << kProcSelfExe << ".";

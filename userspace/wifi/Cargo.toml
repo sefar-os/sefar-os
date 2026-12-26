@@ -1,0 +1,16 @@
+[package]
+name = "wifi-cmd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wifi"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+libsefar = { path = "../libsefar" }
+# For the passphrase-to-key function (PBKDF2), shared with the kernel.
+wifi-station = { path = "../../crates/wifi", package = "wifi" }

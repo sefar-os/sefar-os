@@ -1,0 +1,11 @@
+--- a/src/header/fcntl/linux.rs
++++ b/src/header/fcntl/linux.rs
+@@ -2,7 +2,7 @@
+ 
+ /// Close the file descriptor upon execution of an `exec` family function and
+ /// in the new process image created by `posix_spawn()` or `posix_spawnp()`.
+-pub const FD_CLOEXEC: c_int = 0x8_0000;
++pub const FD_CLOEXEC: c_int = 1;
+ 
+ // Flags for capability based "at" functions {
+ /// Use the current working directory to determine the target of relative file

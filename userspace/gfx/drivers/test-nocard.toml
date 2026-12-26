@@ -1,0 +1,8 @@
+# Kernel tests only: a driver for a card no test machine has.
+[app]
+id = "org.sefar.test.nocard"
+name = "Test driver for a missing card"
+version = "1.0.0"
+developer = "Sefar OS tests"
+kind = "display-driver"
+devices = ["1af4:dead"]

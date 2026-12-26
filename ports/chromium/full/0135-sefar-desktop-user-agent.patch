@@ -1,0 +1,67 @@
+--- a/headless/lib/browser/headless_browser_impl.cc
++++ b/headless/lib/browser/headless_browser_impl.cc
+@@ -8,6 +8,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/functional/callback.h"
+ #include "base/logging.h"
+@@ -27,7 +28,6 @@
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+-#include "base/command_line.h"
+ #include "components/os_crypt/async/browser/dpapi_key_provider.h"
+ #include "components/os_crypt/async/browser/os_crypt_win.h"
+ #include "headless/public/switches.h"
+@@ -66,6 +66,15 @@
+ // Product name for building the default user agent string.
+ const char kHeadlessProductName[] = "HeadlessChrome";
+ 
++bool IsSefarDesktopBrowser() {
++#if BUILDFLAG(IS_SEFAR)
++  return base::CommandLine::InitializedForCurrentProcess() &&
++         base::CommandLine::ForCurrentProcess()->HasSwitch("sefar-desktop-browser");
++#else
++  return false;
++#endif
++}
++
+ #if defined(HEADLESS_USE_PREFS)
+ const base::FilePath::CharType kLocalStateFilename[] =
+     FILE_PATH_LITERAL("Local State");
+@@ -75,7 +84,15 @@
+ 
+ HeadlessBrowser::Options::Options()
+     : user_agent(embedder_support::BuildUnifiedPlatformUserAgentFromProduct(
+-          HeadlessBrowser::GetProductNameAndVersion())) {}
++          HeadlessBrowser::GetProductNameAndVersion())) {
++  // The interactive browser embeds Chromium's headless library but has
++  // a window. X11 is the Unix desktop UA token, not the display backend.
++  if (IsSefarDesktopBrowser()) {
++    user_agent = embedder_support::BuildUserAgentFromOSAndProduct(
++        "X11; Sefar x86_64", "Chrome/" + version_info::GetMajorVersionNumber() + ".0.0.0") +
++        " Sefar/" + version_info::GetMajorVersionNumber();
++  }
++}
+ 
+ HeadlessBrowser::Options::Options(Options&& options) = default;
+ 
+@@ -108,12 +125,12 @@
+   bool got_seed = base::StringToInt(significant_version, &seed);
+   DCHECK(got_seed);
+ 
+-  // Rengenerate the brand version lists with kHeadlessProductName.
++  const char* brand = IsSefarDesktopBrowser() ? "Sefar Browser" : kHeadlessProductName;
+   metadata.brand_version_list = embedder_support::GenerateBrandVersionList(
+-      seed, kHeadlessProductName, significant_version,
++      seed, brand, significant_version,
+       blink::UserAgentBrandVersionType::kMajorVersion);
+   metadata.brand_full_version_list = embedder_support::GenerateBrandVersionList(
+-      seed, kHeadlessProductName, metadata.full_version,
++      seed, brand, metadata.full_version,
+       blink::UserAgentBrandVersionType::kFullVersion);
+   return metadata;
+ }

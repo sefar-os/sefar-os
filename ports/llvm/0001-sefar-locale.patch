@@ -1,0 +1,12 @@
+--- a/libcxx/include/__locale_dir/locale_base_api.h
++++ b/libcxx/include/__locale_dir/locale_base_api.h
+@@ -116,6 +116,9 @@
+ #    include <__locale_dir/support/windows.h>
+ #  elif defined(__Fuchsia__)
+ #    include <__locale_dir/support/fuchsia.h>
++#  elif defined(__sefar__)
++// Sefar OS (relibc): newlocale/uselocale, no *_l functions, as on Fuchsia.
++#    include <__locale_dir/support/fuchsia.h>
+ #  elif defined(__linux__)
+ #    include <__locale_dir/support/linux.h>
+ #  elif _LIBCPP_LIBC_NEWLIB

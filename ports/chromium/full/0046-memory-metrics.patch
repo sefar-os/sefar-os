@@ -1,0 +1,95 @@
+--- a/base/process/process_metrics_posix.cc
++++ b/base/process/process_metrics_posix.cc
+@@ -12,6 +12,13 @@
+ 
+ #include "base/allocator/buildflags.h"
+ #include "base/logging.h"
++#if defined(__sefar__)
++#include "base/files/file_util.h"
++#include "base/memory/ptr_util.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/system/sys_info.h"
++#endif
+ #include "build/blink_buildflags.h"
+ #include "build/build_config.h"
+ 
+@@ -142,4 +149,78 @@
+ #endif
+ }
+ 
++#if BUILDFLAG(IS_SEFAR)
++ProcessMetrics::ProcessMetrics(ProcessHandle process) : process_(process) {}
++
++std::unique_ptr<ProcessMetrics> ProcessMetrics::CreateProcessMetrics(
++    ProcessHandle process) {
++  return WrapUnique(new ProcessMetrics(process));
++}
++
++expected<TimeDelta, ProcessCPUUsageError> ProcessMetrics::GetCumulativeCPUUsage() {
++  // The current Sefar process clock reports uptime, not CPU consumption.
++  return unexpected(ProcessCPUUsageError::kSystemError);
++}
++
++bool GetSystemMemoryInfo(SystemMemoryInfo* info) {
++  // Reading /proc never blocks; Linux reads /proc/meminfo the same way.
++  std::string data;
++  if (!ReadFileToStringNonBlocking(FilePath("/proc/meminfo"), &data)) {
++    return false;
++  }
++  uint64_t total = 0;
++  uint64_t free = 0;
++  bool found = false;
++  for (auto line : SplitStringPiece(data, "\n", TRIM_WHITESPACE, SPLIT_WANT_NONEMPTY)) {
++    auto fields = SplitStringPiece(line, " \t", TRIM_WHITESPACE, SPLIT_WANT_NONEMPTY);
++    if (fields.size() != 3 || fields[2] != "kB") {
++      continue;
++    }
++    if (fields[0] == "MemTotal:" && !StringToUint64(fields[1], &total)) {
++      return false;
++    }
++    if (fields[0] == "MemFree:") {
++      found = StringToUint64(fields[1], &free);
++    }
++  }
++  if (!found || !total || free > total || total > UINT64_MAX / 1024) {
++    return false;
++  }
++  info->total = KiB(total);
++  info->free = KiB(free);
++  return true;
++}
++
++ByteSize SystemMemoryInfo::GetAvailablePhysicalMemory() const {
++  // Sefar currently reports the same count for MemAvailable and MemFree.
++  return free;
++}
++
++size_t GetSystemCommitCharge() {
++  SystemMemoryInfo info;
++  return GetSystemMemoryInfo(&info) ? info.total.InKiB() - info.free.InKiB() : 0;
++}
++
++ByteSize SysInfo::AmountOfTotalPhysicalMemoryImpl() {
++  SystemMemoryInfo info;
++  return GetSystemMemoryInfo(&info) ? info.total : ByteSize();
++}
++
++ByteSize SysInfo::AmountOfAvailablePhysicalMemoryImpl() {
++  SystemMemoryInfo info;
++  return GetSystemMemoryInfo(&info) ? info.GetAvailablePhysicalMemory() : ByteSize();
++}
++
++SysInfo::HardwareInfo SysInfo::GetHardwareInfoSync() {
++  return {};
++}
++#endif
++
++#if BUILDFLAG(IS_SEFAR)
++expected<ProcessMemoryInfo, ProcessUsageError>
++ProcessMetrics::GetMemoryInfo() const {
++  return unexpected(ProcessUsageError::kSystemError);
++}
++#endif
++
+ }  // namespace base

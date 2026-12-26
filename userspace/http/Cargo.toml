@@ -1,0 +1,15 @@
+[package]
+name = "http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "http"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+libsefar = { path = "../libsefar" }
+tls = { path = "../../crates/tls" }

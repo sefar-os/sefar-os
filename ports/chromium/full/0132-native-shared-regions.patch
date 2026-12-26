@@ -1,0 +1,86 @@
+--- a/base/memory/platform_shared_memory_region_posix.cc
++++ b/base/memory/platform_shared_memory_region_posix.cc
+@@ -327,6 +327,28 @@
+   }
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_SEFAR)
++  {
++    // Regular files on Sefar map private copies. Use one anonymous set of
++    // frames with a separate read-only capability for IPC transfers.
++    ScopedFD writable(static_cast<int>(syscall(
++        __NR_memfd_create, "sefar-region", 1L, 0L, 0L, 0L, 0L)));
++    if (!writable.is_valid() || ftruncate(writable.get(), static_cast<off_t>(size)) != 0)
++      return {};
++    ScopedFD reader;
++    if (mode == Mode::kWritable) {
++      constexpr long kSefarDupReadOnly = 0x5346;
++      reader.reset(static_cast<int>(syscall(__NR_fcntl, static_cast<long>(writable.get()),
++                           kSefarDupReadOnly, 0L, 0L, 0L, 0L)));
++      if (!reader.is_valid())
++        return {};
++    }
++    return PlatformSharedMemoryRegion(
++        {std::move(writable), std::move(reader)}, mode, size,
++        UnguessableToken::Create());
++  }
++#else
++
+   // This function theoretically can block on the disk, but realistically
+   // the temporary files we create will just go into the buffer cache
+   // and be deleted before they ever make it out to disk.
+@@ -405,6 +427,7 @@
+   return PlatformSharedMemoryRegion(
+       {ScopedFD(shm_file.TakePlatformFile()), std::move(readonly_fd)}, mode,
+       size, UnguessableToken::Create());
++#endif
+ }
+ 
+ expected<void, PlatformSharedMemoryRegion::TakeError>
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+@@ -29,7 +29,7 @@
+ 
+ namespace {
+ 
+-#if !PA_BUILDFLAG(IS_APPLE)
++#if !PA_BUILDFLAG(IS_APPLE) && !defined(__sefar__)
+ 
+ #if PA_BUILDFLAG(IS_AIX)
+ // AIX has no 64-bit support for O_CLOEXEC.
+@@ -86,7 +86,16 @@
+ // PRECONDITION: `output` must be non-null and must point to a valid span of
+ // `output_length` bytes.
+ PA_UNSAFE_BUFFER_USAGE void RandBytes(void* output, size_t output_length) {
+-#if PA_BUILDFLAG(IS_MAC)
++#if defined(__sefar__)
++  while (output_length) {
++    const long n = WrapEINTR(syscall)(__NR_getrandom, output, output_length,
++                                      0L, 0L, 0L, 0L);
++    PA_BASE_CHECK(n > 0 && static_cast<size_t>(n) <= output_length);
++    output = PA_UNSAFE_TODO(static_cast<unsigned char*>(output) + n);
++    output_length -= n;
++  }
++  return;
++#elif PA_BUILDFLAG(IS_MAC)
+   PA_BASE_CHECK(getentropy(output, output_length) == 0);
+ #elif PA_BUILDFLAG(IS_APPLE)
+   PA_BASE_CHECK(CCRandomGenerateBytes(output, output_length) == kCCSuccess);
+--- a/base/rand_util_posix.cc
++++ b/base/rand_util_posix.cc
+@@ -98,7 +98,14 @@
+     (void)RAND_bytes(output.data(), output.size());
+     return;
+   }
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_SEFAR)
++  while (!output.empty()) {
++    const long n = HANDLE_EINTR(syscall(__NR_getrandom, output.data(),
++                                        output.size(), 0L, 0L, 0L, 0L));
++    CHECK_GT(n, 0);
++    output = output.subspan(static_cast<size_t>(n));
++  }
++#elif BUILDFLAG(IS_MAC)
+   CHECK(getentropy(output.data(), output.size()) == 0);
+ #elif BUILDFLAG(IS_APPLE)
+   CHECK(CCRandomGenerateBytes(output.data(), output.size()) == kCCSuccess);

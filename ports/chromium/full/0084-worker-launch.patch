@@ -1,0 +1,14 @@
+--- a/base/process/launch.h
++++ b/base/process/launch.h
+@@ -230,6 +230,11 @@
+   // Remap file descriptors according to the mapping of src_fd->dest_fd to
+   // propagate FDs into the child process.
+   FileHandleMappingVector fds_to_remap;
++#if BUILDFLAG(IS_SEFAR)
++  // Restrict the child before its first instruction. Only explicitly mapped
++  // descriptors survive, including standard input, output, and error.
++  bool sefar_worker = false;
++#endif
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)

@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sefar Browser</title>
+<style>
+  #container { width: 120px }
+  #probe { width: 35%; height: 12px }
+</style>
+<div id="container"><div id="probe" lang="ar" dir="rtl">سفار</div></div>
+<output id="result">pending</output>
+<script>
+  const probe = document.getElementById('probe');
+  const bounds = probe.getBoundingClientRect();
+  if (bounds.height === 12 && getComputedStyle(probe).direction === 'rtl') {
+    document.getElementById('result').textContent = 'Sefar layout ' + bounds.width;
+  }
+</script>

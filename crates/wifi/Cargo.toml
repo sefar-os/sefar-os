@@ -1,0 +1,15 @@
+[package]
+name = "wifi"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "A Wi-Fi station for Sefar OS: 802.11 frames, WPA2-PSK (4-way handshake) and CCMP, written from scratch, sans-I/O (no_std + alloc)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tls = { path = "../tls" }
+
+[profile.test]
+opt-level = 2

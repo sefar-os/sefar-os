@@ -1,0 +1,9 @@
+# A separate install ID keeps the previous brightness package on disk.
+[app]
+id = "org.sefar.driver.gpu-intel-gen7"
+name = "Intel HD Graphics 4000 (Sefar GPU v1)"
+name_ar = "Intel HD Graphics 4000 (Sefar GPU v1)"
+version = "0.5.0"
+developer = "Sefar OS"
+kind = "display-driver"
+devices = ["8086:0166"]

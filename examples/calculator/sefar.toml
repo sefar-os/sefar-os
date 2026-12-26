@@ -1,0 +1,9 @@
+# The calculator, as Sefar OS sees it. Read by ssdk and by the system.
+[app]
+id = "org.sefar.calculator"
+name = "Calculator"
+name_ar = "الحاسبة"
+version = "1.0.0"
+developer = "Sefar OS"
+# What the app may use besides its own window: nothing.
+permissions = []

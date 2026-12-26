@@ -1,0 +1,13 @@
+--- a/ui/events/keycodes/dom/keycode_converter.cc
++++ b/ui/events/keycodes/dom/keycode_converter.cc
+@@ -37,7 +37,9 @@
+ #elif BUILDFLAG(IS_ANDROID)
+ #define DOM_CODE(usb, evdev, xkb, win, mac, code, id) \
+   { usb, evdev, code }
+-#elif BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)
++// Sefar's browser-side scan codes use USB HID usages. The input backend
++// must translate native special key events before calling the converter.
+ #define DOM_CODE(usb, evdev, xkb, win, mac, code, id) \
+   { usb, usb, code }
+ #else

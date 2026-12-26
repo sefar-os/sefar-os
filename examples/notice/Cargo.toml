@@ -1,0 +1,23 @@
+# The smallest app with a notice: one button (`Ui::notify`).
+# `ssdk build examples/notice` builds it.
+[package]
+name = "notice"
+version = "1.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "notice"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The SDK, through the link ssdk keeps to its SDK folder.
+sefar-sdk = { path = ".sefar-sdk/sdk" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

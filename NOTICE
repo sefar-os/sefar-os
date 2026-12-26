@@ -1,0 +1,12 @@
+Sefar OS
+Created by MIMMI MOHAMMED ELDJILALI
+Copyright 2026 NET SERVICE OGX
+
+The system is licensed under the Mozilla Public License 2.0 (LICENSE).
+What the SDK carries, and the examples, are licensed under the MIT license
+or the Apache License 2.0, at your option (LICENSE-MIT, LICENSE-APACHE).
+LICENSING.md says which part is which.
+
+It includes third-party components under their own licenses; THIRD_PARTY.md
+lists them, and each system image carries their notices in
+/usr/share/licenses.

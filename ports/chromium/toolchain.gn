@@ -1,0 +1,148 @@
+# Cross tools run from out/sefar. The host GN binary still runs on macOS.
+_sefar_rust = path_exists("//build/toolchain/sefar/x86_64-unknown-sefar.json")
+if (_sefar_rust) {
+  import("//build/config/rust.gni")
+}
+
+toolchain("x64") {
+  foreach(kind,
+          [
+            "cc",
+            "cxx",
+            "asm",
+          ]) {
+    tool(kind) {
+      depfile = "{{output}}.d"
+      depsformat = "gcc"
+      command =
+          "../../toolchain.sh $kind {{defines}} {{include_dirs}} {{cflags}}"
+      if (kind == "cxx") {
+        command += " {{cflags_cc}}"
+      } else if (kind == "cc") {
+        command += " {{cflags_c}}"
+      }
+      command += " -MMD -MF $depfile -c {{source}} -o {{output}}"
+      outputs =
+          [ "{{source_out_dir}}/{{target_output_name}}.{{source_file_part}}.o" ]
+    }
+  }
+
+  tool("alink") {
+    rspfile = "{{output}}.rsp"
+    rspfile_content = "{{inputs}}"
+    command = "../../toolchain.sh alink {{output}} @$rspfile"
+    outputs = [ "{{target_out_dir}}/{{target_output_name}}.a" ]
+    output_prefix = "lib"
+  }
+
+  # Some upstream build files declare shared test fixtures even when the
+  # selected executable is static. These tools only emit ELF shared objects.
+  foreach(kind,
+          [
+            "solink",
+            "solink_module",
+          ]) {
+    tool(kind) {
+      default_output_extension = ".so"
+      output_prefix = "lib"
+      default_output_dir = "{{root_out_dir}}"
+      so = "{{output_dir}}/{{target_output_name}}{{output_extension}}"
+      outputs = [ so ]
+      rspfile = "$so.rsp"
+      rspfile_content = "{{inputs}}"
+      command =
+          "../../toolchain.sh shared -o $so {{ldflags}} @$rspfile {{libs}}"
+    }
+  }
+
+  tool("link") {
+    _root = getenv("SEFAR_SYSROOT")
+    if (_root != "") {
+      inputs = [
+        "$_root/lib/crt0.o",
+        "$_root/lib/crti.o",
+        "$_root/lib/crtn.o",
+        "$_root/lib/libc.a",
+        "$_root/lib/libm.a",
+        "$_root/lib/libc++.a",
+        "$_root/lib/libc++abi.a",
+        "$_root/lib/libunwind.a",
+      ]
+    }
+    rspfile = "{{output}}.rsp"
+    rspfile_content = "{{inputs}} {{rlibs}}"
+    command =
+        "../../toolchain.sh link -o {{output}} {{ldflags}} @$rspfile {{libs}}"
+    outputs = [ "{{root_out_dir}}/{{target_output_name}}{{output_extension}}" ]
+  }
+
+  if (_sefar_rust) {
+    # Follow Chromium's rustc_wrapper protocol, including its metadata outputs.
+    _rust_root = rebase_path(rust_sysroot, root_build_dir)
+    _wrapper =
+        rebase_path("//build/rust/gni_impl/rustc_wrapper.py", root_build_dir)
+    _env = "{{target_out_dir}}/{{label_name}}.rustflags.json"
+    foreach(kind,
+            [
+              "rust_rlib",
+              "rust_staticlib",
+              "rust_bin",
+            ]) {
+      tool(kind) {
+        default_output_dir = "{{target_out_dir}}"
+        rspfile = "{{target_out_dir}}/{{label_name}}.rsp"
+        rspfile_content =
+            "$rustc_common_args {{rustdeps}} {{externs}} SOURCES {{sources}}"
+        linker = ""
+        link_flags = ""
+        if (kind == "rust_bin") {
+          default_output_dir = "{{root_out_dir}}"
+          lib = "{{output_dir}}/{{target_output_name}}{{output_extension}}"
+          outputs = [
+            lib,
+            _env,
+            "${rspfile}.rust",
+          ]
+          emit = "link"
+          linker = "-Clinker=../../rust-link.sh -Clinker-flavor=gcc"
+          link_flags = "{{ldflags}}"
+        } else if (kind == "rust_rlib") {
+          default_output_extension = ".rlib"
+          lib = "{{output_dir}}/lib{{target_output_name}}{{output_extension}}"
+          meta = "{{output_dir}}/lib{{target_output_name}}.rmeta"
+          outputs = [
+            lib,
+            meta,
+            _env,
+            "${rspfile}.rust",
+          ]
+          emit = "link,metadata=$meta"
+        } else {
+          default_output_extension = ".a"
+          output_prefix = "lib"
+          lib = "{{output_dir}}/{{target_output_name}}{{output_extension}}"
+          outputs = [
+            lib,
+            _env,
+            "${rspfile}.rust",
+          ]
+          emit = "link"
+        }
+        depfile = "$lib.d"
+        description = "RUST {{output}}"
+        command = "\"$python_path\" \"$_wrapper\" --dump-rustc-env-and-flags=$_env --rsp=$rspfile --rustc=\"$_rust_root/bin/rustc\" --depfile=$depfile --emit=dep-info=$depfile,$emit -o $lib -- $linker {{source}} LDFLAGS $link_flags RUSTENV {{rustenv}}"
+        rust_sysroot = _rust_root
+        inputs = rustc_wrapper_inputs +
+                 [ "//build/toolchain/sefar/x86_64-unknown-sefar.json" ]
+      }
+    }
+  }
+
+  tool("stamp") {
+    command = "touch {{output}}"
+  }
+
+  tool("copy") {
+    command = "cp -f {{source}} {{output}}"
+  }
+}

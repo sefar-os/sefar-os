@@ -1,0 +1,13 @@
+--- a/base/version_info/version_info.h
++++ b/base/version_info/version_info.h
+@@ -58,7 +58,9 @@
+ 
+ // Returns the OS type, e.g. "Windows", "Linux", "FreeBSD", ...
+ constexpr std::string_view GetOSType() {
+-#if BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_SEFAR)
++  return "Sefar";
++#elif BUILDFLAG(IS_WIN)
+   return "Windows";
+ #elif BUILDFLAG(IS_IOS)
+   return "iOS";

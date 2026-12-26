@@ -1,0 +1,26 @@
+[package]
+name = "audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "audiosvc"
+path = "src/bin/audiosvc.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "play"
+path = "src/bin/play.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "record"
+path = "src/bin/record.rs"
+test = false
+bench = false
+
+[dependencies]
+libsefar = { path = "../libsefar" }

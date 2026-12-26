@@ -1,0 +1,15 @@
+--- a/build/rust/gni_impl/rust_api_from_cpp_wrapper.py
++++ b/build/rust/gni_impl/rust_api_from_cpp_wrapper.py
+@@ -53,6 +53,12 @@
+     clang_split_index = args.args.index('--')
+     generator_args = args.args[:clang_split_index]
+     clang_args = filter_clang_args(args.args[clang_split_index + 1 :])
++    if '--target=x86_64-unknown-sefar' in clang_args:
++        # Match toolchain.sh's C++ and C header search order.
++        headers = pathlib.Path(os.environ['SEFAR_SYSROOT']) / 'include'
++        resource = pathlib.Path(clang_args[clang_args.index('-resource-dir') + 1])
++        clang_args.extend(['-D__sefar__', '-nostdinc', '-isystem', str(headers),
++                           '-isystem', str(resource / 'include')])
+ 
+     if 'CRUBIT_DEBUG' in os.environ:
+         generator_args.append(

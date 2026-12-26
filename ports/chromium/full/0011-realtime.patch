@@ -1,0 +1,20 @@
+--- a/v8/src/base/platform/time.cc
++++ b/v8/src/base/platform/time.cc
+@@ -409,11 +409,17 @@
+ #elif V8_OS_POSIX || V8_OS_STARBOARD
+ 
+ Time Time::Now() {
++#if V8_OS_SEFAR
++  struct timespec ts;
++  CHECK_EQ(0, clock_gettime(CLOCK_REALTIME, &ts));
++  return FromTimespec(ts);
++#else
+   struct timeval tv;
+   int result = gettimeofday(&tv, nullptr);
+   DCHECK_EQ(0, result);
+   USE(result);
+   return FromTimeval(tv);
++#endif
+ }
+ 
+ 

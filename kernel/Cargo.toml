@@ -1,0 +1,57 @@
+[package]
+name = "sefar-kernel"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[[bin]]
+name = "kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+# Optimised even in the default build (which the ISOs use): unoptimised,
+# unpacking the compressed initrd took 23 s in QEMU instead of 1.5 s, and
+# everything else ran slower too. Line tables keep backtraces usable.
+opt-level = 2
+# Full debug info made the image ~8 MB, which Limine must load into RAM
+# before the kernel starts; line tables keep backtraces/GDB lines usable.
+debug = "line-tables-only"
+
+[profile.release]
+panic = "abort"
+debug = true
+
+[dependencies]
+# What Sefar Boot hands to the kernel (boot/sefar-boot).
+boot-info = { path = "../crates/boot-info" }
+sefar-gpu = { path = "../crates/sefar-gpu" }
+# The AML interpreter (written for Sefar OS; host-tested in crates/aml).
+aml = { path = "../crates/aml" }
+hid = { path = "../crates/hid" }
+usb-host = { path = "../crates/usb-host" }
+# Wi-Fi station: 802.11, WPA2, CCMP (host-tested in crates/wifi).
+wifi = { path = "../crates/wifi" }
+# The Sefar icon and its loading animation, for the boot screen (integers
+# only; host-tested in crates/sefar-icon; the desktop draws it too).
+sefar-icon = { path = "../crates/sefar-icon" }
+# Display drivers come as signed .sr packages; the kernel checks the
+# signature (Ed25519, from crates/tls) and the card before starting one
+# (docs/display-step-b-plan.md).
+sefar-package = { path = "../crates/package" }
+sefar-manifest = { path = "../crates/manifest" }
+# Updates of an installed system: the signed file and the two versions on
+# the boot partition (docs/system-update-plan.md).
+sefar-system-update = { path = "../crates/system-update" }
+
+[features]
+# Run in-kernel tests after boot and exit QEMU (used by `make test`).
+ktest = []
+
+# Tests in QEMU only: 440 Hz in place of what the microphone hears.
+mic-tone = []
+
+# Reject foreign ELF at spawn/exec. Default builds retain Linux compatibility.
+native-only = []

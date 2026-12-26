@@ -1,0 +1,90 @@
+--- a/third_party/expat/BUILD.gn
++++ b/third_party/expat/BUILD.gn
+@@ -65,6 +65,9 @@
+     configs += [ ":expat_internal_config" ]
+ 
+     defines = [ "_LIB" ]
++    if (is_sefar) {
++      defines += [ "HAVE_GETRANDOM=1" ]
++    }
+     if (is_win) {
+       # expat expects to define WIN32_LEAN_AND_MEAN itself
+       configs -= [ "//build/config/win:lean_and_mean" ]
+--- a/third_party/perfetto/src/tracing/platform_posix.cc
++++ b/third_party/perfetto/src/tracing/platform_posix.cc
+@@ -16,7 +16,7 @@
+ 
+ #include "perfetto/base/build_config.h"
+ 
+-#if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) ||   \
++#if defined(__sefar__) || PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) || \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID) || \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FUCHSIA) || \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FREEBSD) || \
+--- a/third_party/angle/src/libGLESv2.gni
++++ b/third_party/angle/src/libGLESv2.gni
+@@ -126,6 +126,9 @@
+   libangle_common_sources += [ "src/common/backtrace_utils_noop.cpp" ]
+ }
+ 
++if (is_sefar) {
++  libangle_common_sources += [ "src/common/system_utils_posix.cpp" ]
++}
+ if (is_linux || is_chromeos || is_android || is_fuchsia) {
+   libangle_common_sources += [
+     "src/common/system_utils_linux.cpp",
+--- a/third_party/blink/renderer/core/layout/build.gni
++++ b/third_party/blink/renderer/core/layout/build.gni
+@@ -731,7 +731,7 @@
+   blink_core_sources_layout += [ "layout_theme_font_provider_default.cc" ]
+ }
+ 
+-if (is_linux || is_chromeos) {
++if (is_linux || is_chromeos || is_sefar) {
+   blink_core_sources_layout += [
+     "layout_theme_linux.cc",
+     "layout_theme_linux.h",
+--- a/third_party/blink/renderer/platform/fonts/skia/sktypeface_factory.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/sktypeface_factory.cc
+@@ -21,7 +21,7 @@
+     int config_id,
+     int ttc_index) {
+ #if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_WIN) && \
+-    !BUILDFLAG(IS_FUCHSIA)
++    !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_SEFAR)
+   sk_sp<SkFontConfigInterface> fci(SkFontConfigInterface::RefGlobal());
+   SkFontConfigInterface::FontIdentity font_identity;
+   font_identity.fID = config_id;
+--- a/gpu/ipc/service/BUILD.gn
++++ b/gpu/ipc/service/BUILD.gn
+@@ -143,7 +143,7 @@
+     sources += [ "image_transport_surface_android.cc" ]
+     libs += [ "android" ]
+   }
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_sefar) {
+     sources += [ "image_transport_surface_linux.cc" ]
+   }
+   if (is_chromeos) {
+--- a/content/browser/scheduler/responsiveness/native_event_observer.cc
++++ b/content/browser/scheduler/responsiveness/native_event_observer.cc
+@@ -90,7 +90,7 @@
+ }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_SEFAR)
+ void BrowserUINativeEventObserver::RegisterObserver() {}
+ void BrowserUINativeEventObserver::UnregisterObserver() {}
+ #endif
+--- a/ui/gfx/animation/animation.cc
++++ b/ui/gfx/animation/animation.cc
+@@ -115,7 +115,7 @@
+   return ShouldRenderRichAnimation() ? duration : base::TimeDelta();
+ }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)
+ // static
+ bool Animation::ShouldRenderRichAnimationImpl() {
+   return true;

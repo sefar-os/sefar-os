@@ -1,0 +1,16 @@
+# The calculator that comes with the system: the SDK's example app
+# (examples/calculator), built with the system and started isolated.
+[package]
+name = "calculator"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+description = "The calculator of the Sefar OS desktop"
+
+[[bin]]
+name = "calculator"
+test = false
+bench = false
+
+[dependencies]
+sefar-sdk = { path = "../sdk" }

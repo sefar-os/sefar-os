@@ -1,0 +1,91 @@
+import("flags.gni")
+assert(is_sefar && is_posix && !is_linux)
+
+config("standalone") {
+  include_dirs = [
+    "//",
+    root_gen_dir,
+    "//base/allocator/partition_allocator/src",
+  ]
+  defines = [
+    "NDEBUG",
+    "SEFAR_URL_STANDALONE",
+    "OFFICIAL_BUILD",
+  ]
+}
+
+static_library("mojo_system") {
+  configs = []
+  configs += [ ":standalone" ]
+  sources = [ "mojo/public/c/system/thunks.cc" ]
+}
+
+executable("sefar-url") {
+  configs = []
+  configs += [ ":standalone" ]
+  no_default_deps = true
+  sources = [
+    "sefar_url.cc",
+    "url/third_party/mozilla/url_parse.cc",
+  ]
+}
+
+import("v8.gni")
+
+config("v8_config") {
+  include_dirs = [
+    "//v8",
+    "//",
+    "//third_party/abseil-cpp",
+    "//third_party/llvm-libc/src",
+  ]
+  defines = [
+    "NDEBUG",
+    "V8_HAVE_TARGET_OS",
+    "V8_TARGET_OS_SEFAR",
+    "V8_TARGET_ARCH_X64",
+    "LIBC_NAMESPACE=__llvm_libc_cr",
+  ]
+}
+
+static_library("v8_libplatform") {
+  include_dirs = [ "//v8/include" ]
+  configs = []
+  configs += [ ":v8_config" ]
+  sources = sefar_v8_platform_sources
+  deps = [ ":v8_libbase" ]
+}
+
+static_library("v8_libbase") {
+  configs = []
+  configs += [ ":v8_config" ]
+  sources = sefar_v8_base_sources
+}
+
+static_library("sefar_base") {
+  configs = []
+  configs += [ ":standalone" ]
+  include_dirs = [
+    "//third_party/abseil-cpp",
+    "//v8",
+  ]
+  sources = [
+    "base/files/file_posix.cc",
+    "base/files/memory_mapped_file_posix.cc",
+    "base/files/scoped_file.cc",
+    "base/posix/file_descriptor_shuffle.cc",
+    "base/posix/global_descriptors.cc",
+    "base/posix/safe_strerror.cc",
+    "base/posix/unix_domain_socket.cc",
+    "base/process/process_handle_posix.cc",
+    "base/process/process_posix.cc",
+    "base/synchronization/condition_variable_posix.cc",
+    "base/synchronization/lock.cc",
+    "base/synchronization/lock_impl_posix.cc",
+    "base/synchronization/waitable_event_posix.cc",
+    "base/threading/platform_thread_internal_posix.cc",
+    "base/threading/platform_thread_posix.cc",
+    "base/threading/thread_local_storage_posix.cc",
+    "base/time/time_now_posix.cc",
+  ]
+}

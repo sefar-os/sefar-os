@@ -1,0 +1,16 @@
+[package]
+name = "ssdk"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "The Sefar OS SDK's tool, run on the developer's computer: makes and builds apps"
+
+[[bin]]
+name = "ssdk"
+path = "src/main.rs"
+
+[dependencies]
+sefar-manifest = { path = "../../crates/manifest" }
+sefar-package = { path = "../../crates/package" }
+sefar-system-update = { path = "../../crates/system-update" }
+tls = { path = "../../crates/tls" }

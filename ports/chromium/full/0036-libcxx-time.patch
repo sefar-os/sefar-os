@@ -1,0 +1,19 @@
+--- a/third_party/libc++/src/src/filesystem/time_utils.h
++++ b/third_party/libc++/src/src/filesystem/time_utils.h
+@@ -302,6 +302,7 @@
+ #if _LIBCPP_HAS_FILESYSTEM
+ 
+ #  ifndef _WIN32
++#    if !defined(_LIBCPP_USE_UTIMENSAT)
+ inline bool posix_utimes(const path& p, std::array<TimeSpec, 2> const& TS, error_code& ec) {
+   TimeVal ConvertedTS[2] = {make_timeval(TS[0]), make_timeval(TS[1])};
+   if (::utimes(p.c_str(), ConvertedTS) == -1) {
+@@ -311,7 +312,7 @@
+   return false;
+ }
+ 
+-#    if defined(_LIBCPP_USE_UTIMENSAT)
++#    else
+ inline bool posix_utimensat(const path& p, std::array<TimeSpec, 2> const& TS, error_code& ec) {
+   if (::utimensat(AT_FDCWD, p.c_str(), TS.data(), 0) == -1) {
+     ec = capture_errno();

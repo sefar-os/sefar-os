@@ -1,0 +1,199 @@
+--- a/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
+@@ -384,6 +384,25 @@
+ GLTextureImageBacking::ProduceGLTexturePassthrough(SharedImageManager* manager,
+                                                    MemoryTypeTracker* tracker) {
+   std::vector<scoped_refptr<gles2::TexturePassthrough>> gl_textures;
++#if BUILDFLAG(IS_SEFAR)
++  // A WebGL page may draw on a device of its own (--sefar-webgl-card), and
++  // no texture goes from one device to another. The picture of its canvas is
++  // read by that page's own context alone, so it gets textures there, which
++  // live as long as its use of this image. What the first device has in this
++  // image it does not see.
++  gl::GLContext* const context = gl::GLContext::GetCurrent();
++  if (context && context->GetGLDisplayEGL() != display_) {
++    for (int plane = 0; plane < format().NumberOfPlanes(); ++plane) {
++      auto texture = base::MakeRefCounted<GLTextureHolder>(
++          format(), plane, size(), /*is_passthrough=*/true, nullptr);
++      texture->Initialize(format_info_[plane], framebuffer_attachment_angle_,
++                          {}, "GLSharedImage_other_device");
++      gl_textures.push_back(texture->passthrough_texture());
++    }
++    return std::make_unique<GLTexturePassthroughImageRepresentationImpl>(
++        manager, this, tracker, std::move(gl_textures));
++  }
++#endif
+   for (auto& texture : textures_) {
+     CHECK(texture);
+     CHECK(texture->passthrough_texture());
+@@ -488,6 +507,11 @@
+   const std::string debug_label =
+       "GLSharedImage_" + SharedImageBacking::debug_label();
+   int num_planes = format().NumberOfPlanes();
++#if BUILDFLAG(IS_SEFAR)
++  format_info_ = format_info;
++  framebuffer_attachment_angle_ = framebuffer_attachment_angle;
++  display_ = gl::GLContext::GetCurrent()->GetGLDisplayEGL();
++#endif
+   textures_.reserve(num_planes);
+   for (int plane = 0; plane < num_planes; ++plane) {
+     textures_.push_back(base::MakeRefCounted<GLTextureHolder>(
+--- a/gpu/command_buffer/service/shared_image/gl_texture_image_backing.h
++++ b/gpu/command_buffer/service/shared_image/gl_texture_image_backing.h
+@@ -5,13 +5,19 @@
+ #ifndef GPU_COMMAND_BUFFER_SERVICE_SHARED_IMAGE_GL_TEXTURE_IMAGE_BACKING_H_
+ #define GPU_COMMAND_BUFFER_SERVICE_SHARED_IMAGE_GL_TEXTURE_IMAGE_BACKING_H_
+ 
++#include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
++#include "build/build_config.h"
+ #include "gpu/command_buffer/common/shared_image_info.h"
+ #include "gpu/command_buffer/service/shared_image/gl_common_image_backing_factory.h"
+ #include "gpu/command_buffer/service/shared_image/gl_texture_holder.h"
+ 
+ class GrPromiseImageTexture;
+ 
++namespace gl {
++class GLDisplayEGL;
++}  // namespace gl
++
+ namespace gpu {
+ 
+ // Implementation of SharedImageBacking that uses GL Textures as storage.
+@@ -74,6 +80,12 @@
+   const bool is_passthrough_;
+ 
+   std::vector<scoped_refptr<GLTextureHolder>> textures_;
++#if BUILDFLAG(IS_SEFAR)
++  // What the textures were made as, and on which display.
++  std::vector<GLCommonImageBackingFactory::FormatInfo> format_info_;
++  raw_ptr<gl::GLDisplayEGL> display_ = nullptr;
++  bool framebuffer_attachment_angle_ = false;
++#endif
+   std::vector<sk_sp<GrPromiseImageTexture>> cached_promise_textures_;
+ };
+ 
+--- a/gpu/ipc/service/gles2_command_buffer_stub.cc
++++ b/gpu/ipc/service/gles2_command_buffer_stub.cc
+@@ -5,6 +5,7 @@
+ #include "gpu/ipc/service/gles2_command_buffer_stub.h"
+ 
+ #include <memory>
++#include <tuple>
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
+@@ -51,6 +52,12 @@
+ #include "base/win/win_util.h"
+ #endif
+ 
++#if BUILDFLAG(IS_SEFAR)
++namespace features {
++GL_EXPORT uint64_t SefarWebGLDevice();  // ui/gl/gl_switches.cc
++}  // namespace features
++#endif
++
+ namespace gpu {
+ 
+ GLES2CommandBufferStub::GLES2CommandBufferStub(
+@@ -170,6 +177,22 @@
+     gpu_preference = gl::GpuPreference::kDefault;
+   }
+ 
++#if BUILDFLAG(IS_SEFAR)
++  // By the kind of context, never by what the page prefers.
++  if (attribs.context_type == CONTEXT_TYPE_WEBGL1 &&
++      features::SefarWebGLDevice() != 0) {
++    static const bool named = [] {
++      gl::SetGpuPreferenceEGL(gl::GpuPreference::kHighPerformance,
++                              features::SefarWebGLDevice());
++      LOG(INFO) << "Sefar: WebGL 1 pages ask for Vulkan device " << std::hex
++                << features::SefarWebGLDevice();
++      return true;
++    }();
++    std::ignore = named;
++    gpu_preference = gl::GpuPreference::kHighPerformance;
++  }
++#endif
++
+   // Query and initialize the default display for this GPU preference,
+   // ignoring any queried display key for now. For simplicity we need
+   // to initialize the default display per-GPU first.
+@@ -179,6 +202,13 @@
+           /*fallback_to_software_gl=*/false, /*disable_gl_drawing=*/false,
+           /*init_extensions=*/true,
+           /*gpu_preference=*/gpu_preference);
++#if BUILDFLAG(IS_SEFAR)
++  if (!display) {
++    LOG(ERROR) << "Sefar: no display on the WebGL device, using the other";
++    gpu_preference = gl::GpuPreference::kDefault;
++    display = gl::GetDefaultDisplayEGL();
++  }
++#endif
+ 
+   // If the user queries a key to create a distinct display on this GPU,
+   // check if this display already exists, and if not, initialize it from
+@@ -205,6 +235,13 @@
+     // new surface on the requested display.
+     surface_ = gl::init::CreateOffscreenGLSurface(display, gfx::Size());
+   }
++#if BUILDFLAG(IS_SEFAR)
++  if (!surface_ && gpu_preference == gl::GpuPreference::kHighPerformance) {
++    LOG(ERROR) << "Sefar: no surface on the WebGL device, using the other";
++    display = gl::GetDefaultDisplayEGL();
++    surface_ = default_surface;
++  }
++#endif
+ 
+   if (context_group_->use_passthrough_cmd_decoder()) {
+     // Virtualized contexts don't work with passthrough command decoder.
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -6555,6 +6555,9 @@
+   // directly into a texture in this context. This path does not perform color
+   // space conversion, so only use it if the source and unpack color spaces are
+   // the same.
++  // Not on Sefar: the two may draw on different devices (0142, the switch
++  // --sefar-webgl-device). The picture is read back instead.
++#if !BUILDFLAG(IS_SEFAR)
+   if (auto* source_canvas_webgl_context = DynamicTo<WebGLRenderingContextBase>(
+           context_host->RenderingContext())) {
+     if (CanUseTexImageViaGPU(params) &&
+@@ -6564,6 +6567,7 @@
+       return;
+     }
+   }
++#endif
+ 
+   SourceImageStatus source_image_status = kInvalidSourceImageStatus;
+   scoped_refptr<Image> image = context_host->GetSourceImageForCanvas(
+--- a/ui/gl/gl_switches.cc
++++ b/ui/gl/gl_switches.cc
+@@ -754,9 +754,27 @@
+ // vblank.
+ BASE_FEATURE(kDXGISwapChainPresentInterval0, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++#if BUILDFLAG(IS_SEFAR)
++// The Vulkan device WebGL 1 pages draw on, as vendor << 32 | device; 0: the
++// same one as everything else. (Also declared where it is used.)
++GL_EXPORT uint64_t SefarWebGLDevice();
++uint64_t SefarWebGLDevice() {
++  static const uint64_t device = [] {
++    uint64_t id = 0;
++    const std::string text =
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++            "sefar-webgl-device");
++    return base::HexStringToUInt64(text, &id) ? id : uint64_t{0};
++  }();
++  return device;
++}
++#endif
++
+ bool SupportsEGLDualGPURendering() {
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+   return base::FeatureList::IsEnabled(kEGLDualGPURendering);
++#elif BUILDFLAG(IS_SEFAR)
++  return SefarWebGLDevice() != 0;
+ #else
+   return false;
+ #endif  // IS_WIN || IS_MAC

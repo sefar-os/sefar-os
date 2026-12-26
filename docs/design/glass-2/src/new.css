@@ -1,0 +1,58 @@
+/* The new glass: one layer, thin edges; what is read stands on a plain page. Only under [data-mat=new]. */
+:root{--pg:#1b1e25;--cd:#262a33;--fill:#ffffff14;--fill2:#ffffff24;--pill:#ffffff17;--line:#ffffff1c;--thumb:#5a606d;--dead:#24272e;--sel2:#2b73d63d}
+[data-theme=light]{--pg:#fff;--cd:#f4f5f7;--fill:#0f172412;--fill2:#0f17241f;--pill:#fffffff2;--line:#0f17241a;--thumb:#fff;--dead:#f3f4f6;--sel2:#2f69c424}
+[data-contrast="1"]{--line:#ffffff70}[data-contrast="1"][data-theme=light]{--line:#0f172480}
+[data-mat=new] .win.nw{border-radius:16px;padding:0;background:var(--pg);overflow:hidden;display:block;box-shadow:0 0 0 .75px color-mix(in srgb,var(--shadow) 38%,transparent),0 22px 60px color-mix(in srgb,var(--shadow) 60%,transparent),0 3px 10px color-mix(in srgb,var(--shadow) 26%,transparent)}
+[data-mat=new] .win.nw>canvas{display:none}
+[data-mat=new][data-theme=dark] .win.nw{box-shadow:0 0 0 .75px #000,inset 0 0 0 1px #ffffff1f,0 22px 60px #000a}
+.nw>.body{position:absolute!important;inset:0;gap:0!important}.nw .cols{gap:0!important;height:100%}
+.nw .wb{z-index:4;top:15px;left:15px;position:absolute!important}
+[data-mat=new] .wb span{border-radius:7px;background:var(--fill2)}[data-mat=new] .wb span:hover{background:var(--glow2)}[data-mat=new] .wb span:hover .i{color:#10161f}.w-close{--glow2:#f05e58}.w-min{--glow2:#f8be48}.w-max{--glow2:#3cbfb4}
+/* the side: glass from the top of the window to its foot */
+.nw .nav,.nw .fside{width:216px;flex:none;display:flex;flex-direction:column;gap:8px;padding:0 9px;border-inline-end:1px solid var(--line);position:relative;isolation:isolate;min-height:0}
+.nw .nav{padding-top:12px}.nw .body[dir=ltr] :is(.nav,.fside){padding-top:52px}.nw .fside{gap:0;padding-top:12px}
+[data-mat=new] .nav .list{padding:2px 0 22px}[data-mat=new] .nav p,.fside p{height:34px;border-radius:9px}[data-mat=new] :is(.nav,.fside) .on{background:var(--on);color:#fff}
+.fside small{color:var(--muted);padding:10px 11px 4px;font-weight:500}.fside p{display:flex;align-items:center;gap:11px;padding:0 11px;flex:none;cursor:pointer}.fside p:not(.on):hover{background:var(--fill)}.fside p:not(.on) .i{color:var(--accent)}[data-theme=light] .fside p:not(.on) .i{color:#2459ad}
+.fside .store{padding:0 11px 14px;margin-top:auto}.fside .store small{padding:7px 0 0;display:block}
+/* pills of the top row: the only glass over the page */
+[data-mat=new] .nw .cb{background:var(--pill);box-shadow:0 0 0 .75px var(--line),0 1px 5px color-mix(in srgb,var(--shadow) 17%,transparent);height:34px;border-radius:17px}
+[data-mat=new] .nw .cb::after{display:none}[data-mat=new] .nw .cb:hover{filter:brightness(.97)}[data-mat=new][data-theme=dark] .nw .cb:hover{filter:brightness(1.2)}
+[data-mat=new] .nw .cb.seekbar{background:var(--fill);box-shadow:0 0 0 .75px var(--line);margin:0;height:34px}
+[data-mat=new] .nw .cb:focus-within{box-shadow:0 0 0 2px var(--accent)}
+[data-mat=new] .nw :is(.card,.found) .cb,[data-mat=new] .nw #page .cb{background:var(--fill);box-shadow:none;height:30px;border-radius:9px!important}[data-mat=new] .nw #page .cb.go2{background:var(--on)}
+.duo{display:inline-flex;align-items:center}.duo span{width:36px;height:34px;display:grid;place-items:center;cursor:pointer}.duo span.dim .i{opacity:.35}.duo span+span{border-inline-start:1px solid var(--line)}
+.cb.duo{padding:0;gap:0!important}
+/* flat pieces */
+[data-mat=new] .seg{background:var(--fill);border-radius:10px;padding:2px}[data-mat=new] .seg span{border-radius:8px}[data-mat=new] .seg span::after,[data-mat=new] .side p::after{display:none}[data-mat=new] .seg .on{background:var(--thumb);color:var(--text);font-weight:600;box-shadow:0 1px 3px color-mix(in srgb,var(--shadow) 30%,transparent)}
+[data-mat=new] .sw{background:var(--fill2);box-shadow:inset 0 0 0 .75px var(--line)}[data-mat=new] .sw.on{background:var(--on);box-shadow:none}[data-mat=new] .sw i{background:#fff}
+[data-mat=new] .slide{background:var(--fill2)}[data-mat=new] .slide u{background:#fff;width:26px;height:20px;top:-7px;margin-inline-start:-13px;box-shadow:0 0 0 .5px #0002,0 1px 5px #0005}
+/* settings */
+[data-mat=new] .pg{background:var(--pg)}[data-mat=new] .nw .pg>header{height:52px;padding:0 22px}[data-mat=new] .pg>header h2{font-size:18px;line-height:26px}[data-mat=new] .nw .body[dir=rtl] .pg>header{padding-left:122px}
+[data-mat=new] .nw #page{padding:4px 22px 22px;-webkit-mask:none;mask:none;gap:14px}
+[data-mat=new] #page .card{background:var(--cd);border-radius:12px;padding:11px 16px}
+[data-mat=new] :is(.sample,.step,.banner,.field,.app .in,.hands .pick,.chip,.badge){background:var(--pg);border-color:var(--line)}[data-mat=new] .keys3 span{background:var(--pg)}[data-mat=new] .hands .pick.on{background:var(--sel2)}[data-mat=new] .lay.on .badge{background:var(--on)}[data-mat=new] .set+.set,[data-mat=new] :is(.nets p,.rowlist>.r,.lay,.app){border-color:var(--line)}
+[data-mat=new] #pop{border-radius:12px;box-shadow:0 0 0 .75px color-mix(in srgb,var(--shadow) 30%,transparent),0 14px 40px color-mix(in srgb,var(--shadow) 45%,transparent)}[data-mat=new] #pop>div{padding:6px}[data-mat=new] #pop p{height:32px;border-radius:8px}[data-mat=new] #pop p:hover{background:var(--on);color:#fff}[data-mat=new] #pop p:hover small{color:#fff}
+[data-mat=new] .dock{border-radius:22px}[data-mat=new] .g.dock{box-shadow:0 8px 26px color-mix(in srgb,var(--shadow) 34%,transparent)}[data-mat=new] .g.cap{box-shadow:0 .75px 0 color-mix(in srgb,var(--shadow) 26%,transparent)}
+/* files */
+.fmain{flex:1;min-width:0;position:relative;display:flex;flex-direction:column;background:var(--pg)}
+.frow{display:flex;align-items:center;gap:9px;height:54px;flex:none;padding:0 16px;z-index:2}.body[dir=rtl] .frow{padding-left:118px}.frow h2{font-size:18px;line-height:26px;margin-inline:7px;white-space:nowrap}.frow .cb.find{width:180px}.frow .seg{height:34px;border-radius:17px!important;padding:3px!important;background:var(--pill)!important;box-shadow:0 0 0 .75px var(--line),0 1px 5px color-mix(in srgb,var(--shadow) 17%,transparent)}.frow .seg span{height:28px;border-radius:14px!important;width:36px;padding:0}.frow .seg .on{background:var(--fill2)!important;box-shadow:none!important}
+.fbody{flex:1;min-height:0;display:flex}.fscroll{flex:1;min-width:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--fill2) transparent}
+.fscroll .fgrid{padding:6px 14px 16px;grid-auto-rows:150px;gap:6px}[data-mat=new] .file{border-radius:11px;cursor:pointer}[data-mat=new] .file.on{background:var(--sel2)!important}
+.finfo{width:206px;flex:none;border-inline-start:1px solid var(--line);padding:12px 16px;display:flex;flex-direction:column;gap:11px}.finfo .ph{width:100%;height:112px}.finfo b{text-align:center}.finfo p small{display:block;color:var(--muted)}
+.ffoot{height:32px;flex:none;border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;padding:0 16px;font-size:13px;color:var(--soft)}
+[data-under="1"] .frow{position:absolute;inset:0 0 auto;background:linear-gradient(color-mix(in srgb,var(--pg) 94%,transparent) 35%,color-mix(in srgb,var(--pg) 78%,transparent) 72%,transparent)}[data-under="1"] .fscroll .fgrid{padding-top:58px}[data-under="1"] .finfo{padding-top:62px}[data-under="1"] .frow :is(.cb,.seg){background:color-mix(in srgb,var(--pg) 58%,transparent)!important;-webkit-backdrop-filter:blur(9px) saturate(1.5);backdrop-filter:blur(9px) saturate(1.5)}
+/* a window that is not in use: no colour, no glass, a small shadow */
+[data-mat=new] .win.nw.off{box-shadow:0 0 0 .75px color-mix(in srgb,var(--shadow) 30%,transparent),0 6px 18px color-mix(in srgb,var(--shadow) 26%,transparent)}
+.nw.off :is(.nav,.fside){background:var(--dead)}.nw.off :is(.nav,.fside)>canvas{display:none}[data-mat=new] .nw.off :is(.nav,.fside) .on{background:var(--fill2);color:var(--text)}.nw.off :is(.wb,.fside,.nav,.frow){color:var(--muted)}.nw.off .fside .i{color:var(--muted)!important}.nw.off .frow :is(.cb,.seg){box-shadow:0 0 0 .75px var(--line);background:none}.nw.off .wb,.nw.off .title b,.nw.off :is(.nav,.fside) img{opacity:.6}[data-mat=new] .nw.off .file.on{background:var(--fill)!important}.nw.off .meter i{background:var(--muted)!important}
+[data-mat=old] .off .title b,[data-mat=old] .off .wb{opacity:.7}
+#tabs .gap,#opts .gap{width:14px}
+[data-mat=new] :is(.slide,.meter.w)>i{background:var(--on)!important}[data-mat=new][data-theme=dark] :is(.slide,.meter.w)>i{background:var(--accent)!important}
+[data-mat=old] .sheet{overflow:hidden}[data-mat=new] .nw .nav p{white-space:nowrap;gap:9px;padding:0 9px}[data-mat=new] .nw .nav{width:224px}
+.what{grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))!important}.what>div{min-width:0}
+/* the approved order of the window: its name on top, the tools under it, the view switch at the foot */
+.nw .title.over{position:absolute;inset:0 0 auto;height:46px;z-index:3;pointer-events:none}.nw.off .title b{color:var(--muted)}
+[data-rows="2"] .nw :is(.nav,.fside){padding-top:46px!important}[data-rows="2"] .nw .fmain{padding-top:46px}[data-rows="2"] .nw .pg{padding-top:42px!important}
+[data-rows="2"] .nw .pg>header,[data-rows="2"] .nw .body[dir=rtl] .pg>header{height:42px;padding:0 22px!important}[data-rows="2"] .pg>header h2{font-size:21px}
+.frow.wide,.body[dir=rtl] .frow.wide{height:46px;padding:0 14px 6px!important;gap:8px}.frow.wide .cb{flex:none}.frow.wide .cb.path{flex:1;min-width:0;justify-content:flex-start}.frow.wide .cb.find{width:150px}
+.ffoot.tall{height:42px;gap:16px}.ffoot.tall .seg span{height:26px;width:36px;padding:0;display:grid;place-items:center}
+.win.nw{isolation:isolate}.frow.small .cb.find{width:104px!important}.frow.small .cb{padding-inline:11px}

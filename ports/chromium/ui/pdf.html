@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PDF</title>
+<link rel="stylesheet" href="pdf.css">
+<script defer src="pdf.js"></script>
+<header>
+  <b id="name" dir="auto"></b>
+  <label>Page <input id="number" inputmode="numeric" autocomplete="off" aria-label="Page"> <span id="count"></span></label>
+  <button id="less" aria-label="Smaller" title="Smaller">−</button>
+  <button id="fit">Fit</button>
+  <button id="more" aria-label="Larger" title="Larger">+</button>
+  <button id="copy">Copy page text</button>
+  <button id="save">Save</button>
+</header>
+<main id="pages"></main>
+<form id="lock" hidden>
+  <p id="lockText">This PDF is locked. Its password:</p>
+  <input id="password" type="password" autocomplete="off" aria-label="Password">
+  <button>Open</button>
+</form>
+<p id="failed" role="alert" hidden>This file cannot be shown. You can still save it.</p>
+</html>

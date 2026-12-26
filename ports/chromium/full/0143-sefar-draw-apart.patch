@@ -1,0 +1,112 @@
+--- a/base/process/launch_posix.cc
++++ b/base/process/launch_posix.cc
+@@ -288,7 +288,23 @@
+ Process LaunchProcess(const CommandLine& cmdline,
+                       const LaunchOptions& options) {
+   return LaunchProcess(cmdline.argv(), options);
++}
++
++#if BUILDFLAG(IS_SEFAR)
++// The worker that draws may use the graphics card. Not an option in launch.h,
++// which nearly all of Chromium depends on; declared where it is used,
++// child_process_launcher_helper_sefar.cc.
++static thread_local bool g_sefar_card = false;
++BASE_EXPORT Process LaunchSefarCardWorker(const CommandLine& cmdline,
++                                          const LaunchOptions& options);
++Process LaunchSefarCardWorker(const CommandLine& cmdline,
++                              const LaunchOptions& options) {
++  g_sefar_card = true;
++  Process child = LaunchProcess(cmdline.argv(), options);
++  g_sefar_card = false;
++  return child;
+ }
++#endif
+ 
+ Process LaunchProcess(const std::vector<std::string>& argv,
+                       const LaunchOptions& options) {
+@@ -332,9 +348,13 @@
+                         static_cast<uint32_t>(dest)});
+   }
+   const long call = options.sefar_worker ? __NR_spawn_worker : __NR_spawn_fds;
+-  // The top bit of a worker's count lets it compile.
+-  const uint64_t count = mappings.size() |
+-      (options.sefar_worker && options.sefar_jit ? uint64_t{1} << 63 : 0);
++  // The top bit of a worker's count lets it compile, the next one lets it
++  // use the graphics card.
++  uint64_t count = mappings.size();
++  if (options.sefar_worker) {
++    count |= options.sefar_jit ? uint64_t{1} << 63 : 0;
++    count |= g_sefar_card ? uint64_t{1} << 62 : 0;
++  }
+   pid_t pid = static_cast<pid_t>(syscall(call, path.data(), path.size(),
+       packed.data(), packed.size(), mappings.data(), count));
+   if (pid < 0) {
+--- a/headless/lib/browser/headless_content_browser_client.cc
++++ b/headless/lib/browser/headless_content_browser_client.cc
+@@ -345,7 +345,13 @@
+     };
+     command_line->CopySwitchesFrom(old_command_line, kForwardSwitches);
+   } else if (process_type == ::switches::kGpuProcess) {
+-    static const char* const kForwardSwitches[] = {switches::kEnableGPU};
++    static const char* const kForwardSwitches[] = {
++        switches::kEnableGPU,
++#if BUILDFLAG(IS_SEFAR)
++        "sefar-webgl-device",
++        "sefar-webgl-card",
++#endif
++    };
+     command_line->CopySwitchesFrom(old_command_line, kForwardSwitches);
+   }
+ }
+--- a/ui/ozone/platform/headless/BUILD.gn
++++ b/ui/ozone/platform/headless/BUILD.gn
+@@ -26,6 +26,8 @@
+     sources += [
+       "../sefar/sefar_display.cc",
+       "../sefar/sefar_display.h",
++      "../sefar/sefar_frames.cc",
++      "../sefar/sefar_frames.h",
+       "../sefar/sefar_ozone.cc",
+       "../sefar/sefar_ozone.h",
+     ]
+@@ -56,6 +58,13 @@
+     "//ui/platform_window",
+   ]
+ 
++  if (is_sefar) {
++    deps += [
++      "//mojo/public/cpp/bindings",
++      "//ui/ozone/platform/sefar/mojom",
++    ]
++  }
++
+   if (is_fuchsia) {
+     deps += [ "//ui/base/ime/fuchsia" ]
+   }
+--- a/ui/ozone/platform/headless/ozone_platform_headless.cc
++++ b/ui/ozone/platform/headless/ozone_platform_headless.cc
+@@ -12,6 +12,7 @@
+ #include "build/build_config.h"
+ #if BUILDFLAG(IS_SEFAR)
+ #include "ui/ozone/platform/headless/client_native_pixmap_factory_headless.h"
++#include "ui/ozone/platform/sefar/sefar_frames.h"
+ #include "ui/ozone/platform/sefar/sefar_ozone.h"
+ #endif
+ #include "build/chromecast_buildflags.h"
+@@ -178,9 +179,16 @@
+   PlatformClipboard* GetPlatformClipboard() override {
+     return sefar::GetClipboard();
+   }
++  GpuPlatformSupportHost* GetGpuPlatformSupportHost() override {
++    return gpu_host_.get();
++  }
++  void AddInterfaces(mojo::BinderMap* binders) override {
++    sefar::AddFrameSource(binders);
++  }
+ 
+  private:
+   std::unique_ptr<HeadlessSurfaceFactory> factory_ = sefar::MakeFactory();
++  std::unique_ptr<GpuPlatformSupportHost> gpu_host_ = sefar::MakeGpuHost();
+ };
+ 
+ OzonePlatform* CreateOzonePlatformSefar() {

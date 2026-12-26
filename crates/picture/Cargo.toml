@@ -1,0 +1,14 @@
+[package]
+name = "sefar-picture"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Reads PNG, JPEG and BMP pictures and writes PNG, from the public specifications (no_std + alloc, no unsafe)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.test]
+opt-level = 2

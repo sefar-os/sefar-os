@@ -1,0 +1,15 @@
+[package]
+name = "images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The picture viewer of the Sefar OS desktop"
+
+[[bin]]
+name = "images"
+test = false
+bench = false
+
+[dependencies]
+sefar-sdk = { path = "../sdk" }
+sefar-picture = { path = "../../crates/picture" }

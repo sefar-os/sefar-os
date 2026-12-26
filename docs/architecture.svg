@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1052" width="1200" height="1052" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Sefar OS architecture">
+<title>Sefar OS architecture</title>
+<rect width="1200" height="1052" rx="18" fill="#FFFCF8"/>
+<text x="28" y="42" font-size="24" font-weight="800" fill="#1E1410" text-anchor="start">Sefar OS architecture</text>
+<text x="28" y="64" font-size="12.5" font-weight="400" fill="#6b6b6b" text-anchor="start">version 0.65 · x86-64 · written in Rust · boots with UEFI · everything above the kernel runs in its own address space (ring 3)</text>
+<rect x="24" y="84" width="1152" height="150" rx="14" fill="#FFF1E6" stroke="#C4693A" stroke-width="1"/>
+<text x="40" y="106" font-size="13" font-weight="800" fill="#C4693A" text-anchor="start">APPLICATIONS</text>
+<text x="160.39999999999998" y="106" font-size="11.5" font-weight="400" fill="#6b6b6b" text-anchor="start">user space · ring 3</text>
+<rect x="40" y="118" width="307.8024691358025" height="104" rx="9" fill="#ffffff" stroke="#C4693A" stroke-width="1.4"/>
+<text x="193.90123456790124" y="139" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Sefar Browser</text>
+<text x="193.90123456790124" y="158" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Chromium 160: Blink, V8, Skia</text>
+<text x="193.90123456790124" y="174" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">WebGL 1 and 2: ANGLE + SwiftShader</text>
+<text x="193.90123456790124" y="190" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">a native Sefar program</text>
+<rect x="359.8024691358025" y="118" width="267.65432098765433" height="104" rx="9" fill="#ffffff" stroke="#C4693A" stroke-width="1.4"/>
+<text x="493.6296296296297" y="139" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Desktop apps</text>
+<text x="493.6296296296297" y="158" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Files · Settings · Terminal</text>
+<text x="493.6296296296297" y="174" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">System Monitor · Install</text>
+<text x="493.6296296296297" y="190" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">your apps (.sr packages)</text>
+<rect x="639.4567901234568" y="118" width="267.65432098765433" height="104" rx="9" fill="#ffffff" stroke="#C4693A" stroke-width="1.4"/>
+<text x="773.283950617284" y="139" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">AI assistant and agents</text>
+<text x="773.283950617284" y="158" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">act only through the</text>
+<text x="773.283950617284" y="174" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Permission Gateway</text>
+<text x="773.283950617284" y="190" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">sandboxed · audit log</text>
+<rect x="919.1111111111111" y="118" width="240.8888888888889" height="104" rx="9" fill="#ffffff" stroke="#C4693A" stroke-width="1.4"/>
+<text x="1039.5555555555557" y="139" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Linux programs</text>
+<text x="1039.5555555555557" y="158" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">static and dynamic musl</text>
+<text x="1039.5555555555557" y="174" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Wayland clients</text>
+<text x="1039.5555555555557" y="190" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">development builds only</text>
+<rect x="24" y="246" width="1152" height="132" rx="14" fill="#F4F0FF" stroke="#7A5BC7" stroke-width="1"/>
+<text x="40" y="268" font-size="13" font-weight="800" fill="#7A5BC7" text-anchor="start">NATIVE PLATFORM</text>
+<text x="188.0" y="268" font-size="11.5" font-weight="400" fill="#6b6b6b" text-anchor="start">what apps are built on</text>
+<rect x="40" y="280" width="214.4" height="86" rx="9" fill="#ffffff" stroke="#7A5BC7" stroke-width="1.4"/>
+<text x="147.2" y="301" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">libsefar</text>
+<text x="147.2" y="320" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">the Rust runtime:</text>
+<text x="147.2" y="336" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">syscalls, threads, sockets</text>
+<rect x="266.4" y="280" width="214.4" height="86" rx="9" fill="#ffffff" stroke="#7A5BC7" stroke-width="1.4"/>
+<text x="373.59999999999997" y="301" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">relibc + libc++</text>
+<text x="373.59999999999997" y="320" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">C and C++ programs</text>
+<text x="373.59999999999997" y="336" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">run natively</text>
+<rect x="492.79999999999995" y="280" width="214.4" height="86" rx="9" fill="#ffffff" stroke="#7A5BC7" stroke-width="1.4"/>
+<text x="600.0" y="301" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Sefar SDK · ssdk</text>
+<text x="600.0" y="320" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">builds signed .sr apps</text>
+<text x="600.0" y="336" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">on macOS and Linux</text>
+<rect x="719.1999999999999" y="280" width="214.4" height="86" rx="9" fill="#ffffff" stroke="#7A5BC7" stroke-width="1.4"/>
+<text x="826.4" y="301" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">GPU API v2</text>
+<text x="826.4" y="320" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">scenes, layers, tiles</text>
+<text x="826.4" y="336" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">and the cursor</text>
+<rect x="945.5999999999999" y="280" width="214.4" height="86" rx="9" fill="#ffffff" stroke="#7A5BC7" stroke-width="1.4"/>
+<text x="1052.8" y="301" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Driver SDK</text>
+<text x="1052.8" y="320" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">display drivers as</text>
+<text x="1052.8" y="336" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">signed .sr packages</text>
+<rect x="24" y="390" width="1152" height="150" rx="14" fill="#EDF5FF" stroke="#3C7DC4" stroke-width="1"/>
+<text x="40" y="412" font-size="13" font-weight="800" fill="#3C7DC4" text-anchor="start">SYSTEM SERVICES</text>
+<text x="188.0" y="412" font-size="11.5" font-weight="400" fill="#6b6b6b" text-anchor="start">signed by Sefar OS · each in its own sandbox</text>
+<rect x="40" y="424" width="141.33333333333334" height="104" rx="9" fill="#ffffff" stroke="#3C7DC4" stroke-width="1.4"/>
+<text x="110.66666666666667" y="445" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">init</text>
+<text x="110.66666666666667" y="464" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">service manager</text>
+<text x="110.66666666666667" y="480" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">boot modes, restarts</text>
+<rect x="193.33333333333334" y="424" width="211.99999999999997" height="104" rx="9" fill="#ffffff" stroke="#3C7DC4" stroke-width="1.4"/>
+<text x="299.3333333333333" y="445" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Sefar Display + desktop</text>
+<text x="299.3333333333333" y="464" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">compositor, windows, Dock</text>
+<text x="299.3333333333333" y="480" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">consent sheet (system only)</text>
+<text x="299.3333333333333" y="496" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Wayland server</text>
+<rect x="417.3333333333333" y="424" width="211.99999999999997" height="104" rx="9" fill="#ffffff" stroke="#3C7DC4" stroke-width="1.4"/>
+<text x="523.3333333333333" y="445" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Sefar GPU Manager</text>
+<text x="523.3333333333333" y="464" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">starts the signed driver</text>
+<text x="523.3333333333333" y="480" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">for the card present:</text>
+<text x="523.3333333333333" y="496" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">intel-gen7 · intel-gen9 · bochs</text>
+<rect x="641.3333333333333" y="424" width="176.66666666666666" height="104" rx="9" fill="#ffffff" stroke="#3C7DC4" stroke-width="1.4"/>
+<text x="729.6666666666666" y="445" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">audio.sr</text>
+<text x="729.6666666666666" y="464" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">mixes every program&#x27;s</text>
+<text x="729.6666666666666" y="480" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">sound, outside the kernel</text>
+<rect x="829.9999999999999" y="424" width="159.0" height="104" rx="9" fill="#ffffff" stroke="#3C7DC4" stroke-width="1.4"/>
+<text x="909.4999999999999" y="445" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">login · passwd</text>
+<text x="909.4999999999999" y="464" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">users, administrators</text>
+<text x="909.4999999999999" y="480" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">PBKDF2 passwords</text>
+<rect x="1000.9999999999999" y="424" width="159.0" height="104" rx="9" fill="#ffffff" stroke="#3C7DC4" stroke-width="1.4"/>
+<text x="1080.5" y="445" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">network tools</text>
+<text x="1080.5" y="464" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">wifi · http (TLS 1.3)</text>
+<text x="1080.5" y="480" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">ping · host · httpd</text>
+<rect x="24" y="552" width="1152" height="40" rx="10" fill="#1E1410"/>
+<text x="600.0" y="577" font-size="12.5" font-weight="600" fill="#FBE9DC" text-anchor="middle">▲ ▼   syscall / sysret · Sefar ABI (plus the Linux ABI for compatible programs) · every user pointer is checked · fuzzed</text>
+<rect x="24" y="604" width="1152" height="150" rx="14" fill="#FDEEE5" stroke="#B0532B" stroke-width="1"/>
+<text x="40" y="626" font-size="13" font-weight="800" fill="#B0532B" text-anchor="start">SEFAR KERNEL</text>
+<text x="160.39999999999998" y="626" font-size="11.5" font-weight="400" fill="#6b6b6b" text-anchor="start">ring 0 · Rust no_std · no crate dependencies from outside</text>
+<rect x="40" y="638" width="220.83333333333331" height="104" rx="9" fill="#ffffff" stroke="#B0532B" stroke-width="1.4"/>
+<text x="150.41666666666666" y="659" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Processes and security</text>
+<text x="150.41666666666666" y="678" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">ELF loader, sandboxes, users</text>
+<text x="150.41666666666666" y="694" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">W^X · ASLR · SMEP/SMAP</text>
+<text x="150.41666666666666" y="710" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">signatures · consent · audit</text>
+<rect x="272.8333333333333" y="638" width="150.16666666666666" height="104" rx="9" fill="#ffffff" stroke="#B0532B" stroke-width="1.4"/>
+<text x="347.91666666666663" y="659" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Scheduler</text>
+<text x="347.91666666666663" y="678" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">several cores (SMP)</text>
+<text x="347.91666666666663" y="694" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">preemptive, per-CPU</text>
+<rect x="435.0" y="638" width="159.0" height="104" rx="9" fill="#ffffff" stroke="#B0532B" stroke-width="1.4"/>
+<text x="514.5" y="659" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Memory</text>
+<text x="514.5" y="678" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">page tables, kernel heap</text>
+<text x="514.5" y="694" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">shared memory</text>
+<rect x="606.0" y="638" width="176.66666666666666" height="104" rx="9" fill="#ffffff" stroke="#B0532B" stroke-width="1.4"/>
+<text x="694.3333333333334" y="659" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">File systems</text>
+<text x="694.3333333333334" y="678" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">VFS · initrd · tmpfs</text>
+<text x="694.3333333333334" y="694" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">FAT32 · ext2</text>
+<text x="694.3333333333334" y="710" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">USB drives in /media</text>
+<rect x="794.6666666666666" y="638" width="176.66666666666666" height="104" rx="9" fill="#ffffff" stroke="#B0532B" stroke-width="1.4"/>
+<text x="883.0" y="659" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Network</text>
+<text x="883.0" y="678" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">TCP/IP · DHCP · DNS</text>
+<text x="883.0" y="694" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">inbound firewall</text>
+<text x="883.0" y="710" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">802.11 and WPA2</text>
+<rect x="983.3333333333333" y="638" width="176.66666666666666" height="104" rx="9" fill="#ffffff" stroke="#B0532B" stroke-width="1.4"/>
+<text x="1071.6666666666665" y="659" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">GPU core</text>
+<text x="1071.6666666666665" y="678" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">graphics memory (GGTT)</text>
+<text x="1071.6666666666665" y="694" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">copy and render engines</text>
+<text x="1071.6666666666665" y="710" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">hardware cursor</text>
+<rect x="24" y="766" width="1152" height="150" rx="14" fill="#EEF8EF" stroke="#3F8A4F" stroke-width="1"/>
+<text x="40" y="788" font-size="13" font-weight="800" fill="#3F8A4F" text-anchor="start">DRIVERS</text>
+<text x="114.39999999999999" y="788" font-size="11.5" font-weight="400" fill="#6b6b6b" text-anchor="start">written for Sefar OS from public specifications</text>
+<rect x="40" y="800" width="156.39344262295083" height="104" rx="9" fill="#ffffff" stroke="#3F8A4F" stroke-width="1.4"/>
+<text x="118.19672131147541" y="821" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Storage</text>
+<text x="118.19672131147541" y="840" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">SATA (AHCI) · NVMe</text>
+<text x="118.19672131147541" y="856" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">VirtIO</text>
+<rect x="208.39344262295083" y="800" width="165.08196721311475" height="104" rx="9" fill="#ffffff" stroke="#3F8A4F" stroke-width="1.4"/>
+<text x="290.9344262295082" y="821" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">USB</text>
+<text x="290.9344262295082" y="840" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">xHCI · hubs</text>
+<text x="290.9344262295082" y="856" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">keyboard, mouse (HID)</text>
+<text x="290.9344262295082" y="872" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">mass storage</text>
+<rect x="385.4754098360656" y="800" width="191.14754098360658" height="104" rx="9" fill="#ffffff" stroke="#3F8A4F" stroke-width="1.4"/>
+<text x="481.04918032786884" y="821" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Network</text>
+<text x="481.04918032786884" y="840" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Intel e1000 family</text>
+<text x="481.04918032786884" y="856" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Realtek RTL8168</text>
+<text x="481.04918032786884" y="872" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Intel Wi-Fi 6000 family</text>
+<rect x="588.6229508196722" y="800" width="147.7049180327869" height="104" rx="9" fill="#ffffff" stroke="#3F8A4F" stroke-width="1.4"/>
+<text x="662.4754098360656" y="821" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Sound</text>
+<text x="662.4754098360656" y="840" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Intel HD Audio</text>
+<text x="662.4754098360656" y="856" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">HDMI audio</text>
+<rect x="748.327868852459" y="800" width="217.21311475409837" height="104" rx="9" fill="#ffffff" stroke="#3F8A4F" stroke-width="1.4"/>
+<text x="856.9344262295082" y="821" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Input and power</text>
+<text x="856.9344262295082" y="840" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">PS/2 · I2C-HID touchpads</text>
+<text x="856.9344262295082" y="856" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">ACPI: its own AML interpreter</text>
+<text x="856.9344262295082" y="872" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">power, lid, brightness</text>
+<rect x="977.5409836065573" y="800" width="182.45901639344265" height="104" rx="9" fill="#ffffff" stroke="#3F8A4F" stroke-width="1.4"/>
+<text x="1068.7704918032787" y="821" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">Display</text>
+<text x="1068.7704918032787" y="840" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">UEFI framebuffer</text>
+<text x="1068.7704918032787" y="856" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">GPU drivers run as services</text>
+<rect x="24" y="928" width="1152" height="112" rx="14" fill="#F3F3F3" stroke="#7a7a7a" stroke-width="1"/>
+<text x="40" y="950" font-size="13" font-weight="800" fill="#7a7a7a" text-anchor="start">FIRMWARE AND HARDWARE</text>
+<text x="243.2" y="950" font-size="11.5" font-weight="400" fill="#6b6b6b" text-anchor="start"></text>
+<rect x="40" y="962" width="461.6666666666667" height="68" rx="9" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text x="270.83333333333337" y="983" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">UEFI firmware + Sefar Boot</text>
+<text x="270.83333333333337" y="1002" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">our own loader, in Rust</text>
+<rect x="513.6666666666667" y="962" width="646.3333333333334" height="68" rx="9" fill="#ffffff" stroke="#7a7a7a" stroke-width="1.4"/>
+<text x="836.8333333333335" y="983" font-size="13.5" font-weight="700" fill="#1E1410" text-anchor="middle">x86-64 PC</text>
+<text x="836.8333333333335" y="1002" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">Intel graphics, network and sound</text>
+<text x="836.8333333333335" y="1018" font-size="11.5" font-weight="400" fill="#4a4a4a" text-anchor="middle">tested in QEMU and on three computers</text>
+</svg>

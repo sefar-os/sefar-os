@@ -1,0 +1,30 @@
+--- a/src/header/unistd/sysconf/linux.rs
++++ b/src/header/unistd/sysconf/linux.rs
+@@ -211,9 +211,24 @@
+         _SC_THREAD_PRIO_INHERIT => -1,
+         _SC_THREAD_PRIO_PROTECT => -1,
+         _SC_THREAD_PROCESS_SHARED => _POSIX_VERSION,
+-        // TODO: Use getaffinity syscall on Linux
+-        _SC_NPROCESSORS_CONF => -1,
+-        _SC_NPROCESSORS_ONLN => -1,
++        #[cfg(target_os = "sefar")]
++        _SC_NPROCESSORS_CONF | _SC_NPROCESSORS_ONLN => {
++            // Sefar exposes the online processors in a single 64-bit mask.
++            let mut mask = 0u64;
++            // SAFETY: the kernel writes at most the supplied size.
++            let n = unsafe {
++                sc::syscall3(sc::nr::SCHED_GETAFFINITY, 0, size_of::<u64>(),
++                             core::ptr::addr_of_mut!(mask) as usize)
++            };
++            if n == size_of::<u64>() && mask != 0 {
++                c_long::from(mask.count_ones())
++            } else {
++                platform::ERRNO.set(errno::EINVAL);
++                -1
++            }
++        }
++        #[cfg(not(target_os = "sefar"))]
++        _SC_NPROCESSORS_CONF | _SC_NPROCESSORS_ONLN => -1,
+         // TODO: sysinfo
+         _SC_PHYS_PAGES => -1,
+         _SC_AVPHYS_PAGES => -1,

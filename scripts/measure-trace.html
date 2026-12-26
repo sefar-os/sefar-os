@@ -1,0 +1,25 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>Trace</title>
+<style>body{margin:0;font:20px system-ui,sans-serif;background:#fff;color:#111}p{margin:6px 12px}button{font:inherit;margin:12px;padding:10px 24px}</style>
+<p id="say">يسجّل… لا تلمس الجهاز نحو 50 ثانية</p><div id="b" style="width:16px;height:16px"></div><div id="end"></div>
+<script>
+// One small square changes with every picture, for a trace of where a
+// picture waits (docs/webgl-card-plan.md, step D-0c). The browser is
+// started with --trace-startup; its file is sent from here afterwards.
+const get = id => document.getElementById(id);
+let n = 0, going = true;
+(function next() { get('b').style.background = `rgb(${n++ * 7 % 200},120,180)`; if (going) requestAnimationFrame(next); })();
+setTimeout(() => {
+  going = false;
+  get('say').textContent = 'انتهى التسجيل. اضغط الزر واختر الملف t.trc';
+  const file = document.createElement('input'); file.type = 'file';
+  const button = document.createElement('button'); button.textContent = 'أرسل t.trc إلى الماك';
+  button.onclick = () => file.click();
+  file.onchange = async () => {
+    if (!file.files[0]) return;
+    get('say').textContent = 'يرسل…';
+    const ok = await fetch('/trace', { method: 'POST', body: file.files[0] }).then(r => r.ok, () => false);
+    get('say').textContent = ok ? 'وصل الملف إلى الماك. يمكنك إغلاق النافذة.' : 'لم يصل الملف. اضغط الزر مرة ثانية.';
+  };
+  get('end').append(button);
+}, 50000);
+</script>

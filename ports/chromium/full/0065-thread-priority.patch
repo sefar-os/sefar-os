@@ -1,0 +1,30 @@
+--- a/base/threading/platform_thread_posix.cc
++++ b/base/threading/platform_thread_posix.cc
+@@ -380,6 +380,19 @@
+ #if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA)
+ 
+ // static
++#if BUILDFLAG(IS_SEFAR)
++// Sefar currently has one effective scheduling priority. Chromium retains
++// its logical thread types for task routing.
++void internal::SetCurrentThreadTypeImpl(ThreadType, MessagePumpType) {}
++
++bool PlatformThreadBase::CanChangeThreadType(ThreadType from, ThreadType to) {
++  return from == to;
++}
++
++ThreadType PlatformThreadBase::GetCurrentEffectiveThreadTypeForTest() {
++  return ThreadType::kDefault;
++}
++#else
+ bool PlatformThreadBase::CanChangeThreadType(ThreadType from, ThreadType to) {
+   if (from >= to) {
+     // Decreasing thread priority on POSIX is always allowed.
+@@ -405,6 +418,7 @@
+ 
+   return internal::NiceValueToThreadTypeForTest(nice_value);  // IN-TEST
+ }
++#endif  // BUILDFLAG(IS_SEFAR)
+ 
+ #endif  // !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA)
+ 

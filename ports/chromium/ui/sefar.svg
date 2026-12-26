@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 186 125">
+<defs>
+<linearGradient id="fold" x1="0" y1="1" x2=".38" y2="0"><stop stop-color="#662408"/><stop offset=".44" stop-color="#e57320"/><stop offset=".78" stop-color="#ffb656"/><stop offset="1" stop-color="#f18c30"/></linearGradient>
+<radialGradient id="sun" cx="49%" cy="55%" r="64%"><stop stop-color="#ffda86"/><stop offset=".36" stop-color="#ffa141"/><stop offset="1" stop-color="#aa390d"/></radialGradient>
+<linearGradient id="shade" x1=".25" x2=".85" y1=".26" y2=".67"><stop stop-color="#40190c"/><stop offset=".38" stop-color="#853310"/><stop offset="1" stop-color="#ef7a27"/></linearGradient>
+<linearGradient id="gold" x1=".3" x2=".58" y1=".14" y2="1"><stop stop-color="#ffb148"/><stop offset=".32" stop-color="#ffcb78"/><stop offset=".72" stop-color="#ff932e"/><stop offset="1" stop-color="#be4711"/></linearGradient>
+</defs>
+<path d="M13 48C44 50 70 5 104 1S162 17 185 34C119 19 74 103 13 48" fill="url(#sun)"/>
+<path d="M13 48C44 50 70 5 104 1C66 10 74 82 13 48" fill="url(#fold)"/>
+<path d="M22 55C77 77 63 9 106 1C67 10 77 80 22 55" fill="#ffe391"/>
+<path d="M0 91C79 117 108 11 176 84C134 78 90 170 0 91" fill="url(#shade)"/>
+<path d="M0 91C72 111 104 33 156 67C106 51 111 115 68 124Q32 122 0 91" fill="url(#gold)"/>
+<path d="M66 124C108 115 101 49 157 67C105 54 111 120 66 124" fill="#ffd888"/>
+</svg>

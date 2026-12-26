@@ -1,0 +1,23 @@
+--- a/third_party/expat/src/expat/lib/xmlparse.c
++++ b/third_party/expat/src/expat/lib/xmlparse.c
+@@ -85,6 +85,10 @@
+ #define XML_BUILDING_EXPAT 1
+ 
+ #include "expat_config.h"
++#if defined(__sefar__)
++#  define HAVE_GETRANDOM 1
++#  include <time.h>
++#endif
+ 
+ #if ! defined(XML_GE) || (1 - XML_GE - 1 == 2) || (XML_GE < 0) || (XML_GE > 1)
+ #  error XML_GE (for general entities) must be defined, non-empty, either 1 or 0 (0 to disable, 1 to enable; 1 is a common default)
+@@ -1088,6 +1092,9 @@
+   FILETIME ft;
+   GetSystemTimeAsFileTime(&ft); /* never fails */
+   return ft.dwHighDateTime ^ ft.dwLowDateTime;
++#  elif defined(__sefar__)
++  struct timespec ts;
++  return clock_gettime(CLOCK_REALTIME, &ts) == 0 ? (unsigned long)ts.tv_nsec : 0;
+ #  else
+   struct timeval tv;
+   int gettimeofday_res;

@@ -1,0 +1,62 @@
+# ssdk: the Sefar SDK tool
+
+Build apps for Sefar OS on your own computer (macOS or Linux; so far tried
+on macOS only), outside the
+system's sources. An app is a Rust program on the `sefar-sdk` crate: it
+opens a window on the Sefar OS desktop and draws its inside, with Arabic and
+Latin text; the desktop draws the frame and shows who is behind the window.
+
+This folder:
+
+| | |
+|---|---|
+| `bin/ssdk` | the tool: makes and builds apps |
+| `sdk/` | the `sefar-sdk` crate: windows, buttons, text, keys |
+| `libsefar/`, `gui/` | the system calls and the drawing it builds on |
+| `manifest/` | the reader of `sefar.toml`, the app's description |
+| `rust-toolchain.toml` | the Rust that Sefar OS itself is built with |
+
+## Before the first app
+
+1. Install Rust with rustup: <https://rustup.rs>. The first build installs
+   the toolchain named in the app's `rust-toolchain.toml`, with the target
+   `x86_64-unknown-none` (a large download, once).
+2. Put `bin` on your PATH, or call `ssdk` by its full path.
+
+## An app
+
+```sh
+ssdk new hello                    # the folder hello/, a window with a button
+cd hello
+ssdk build                        # out/hello
+```
+
+`ssdk new NAME --id org.example.NAME` sets the app's id: unique to it, the
+reverse of a domain name of yours. The app's folder holds:
+
+- `sefar.toml`: its id, name (`name_ar` in Arabic), version and developer;
+- `src/main.rs`: the program. `draw` is called for every picture; `ui.button`
+  is true when its button was clicked, `ui.keys()` gives the typed keys,
+  `ui.arabic()` says whether the desktop is in Arabic;
+- `icon.png`: its icon (128 x 128; replace it with yours);
+- `.sefar-sdk`: a link to this folder, kept by ssdk (not to be shared or
+  committed).
+
+`ssdk build` checks `sefar.toml`, builds with the settings Sefar OS programs
+need, checks the result is one (a static x86-64 program at a fixed address,
+nothing both writable and executable, marked as a Sefar OS program) and
+leaves paths of your computer out of it.
+
+## Trying it
+
+Copy `out/hello` to the `SEFAR` partition of a Sefar OS drive (it is `/disk`
+on Sefar OS), then type `/disk/hello` in the Terminal. Installing an app by
+double-click, from a signed `.sr` file, comes next.
+
+Licences: MIT or Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); your apps may
+have any licence. The program `bin/ssdk` also contains the crates `package`,
+`system-update` and `tls` of Sefar OS, which are under the MPL-2.0
+(https://mozilla.org/MPL/2.0/); their source is in the Sefar OS repository.
+The fonts in
+`gui/fonts`: Readex Pro, under the SIL Open Font License (`OFL.txt`), and
+Spleen 8x16, under the BSD 2-clause licence (`LICENSE-spleen`).

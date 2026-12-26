@@ -1,0 +1,14 @@
+--- a/media/audio/BUILD.gn
++++ b/media/audio/BUILD.gn
+@@ -294,6 +294,11 @@
+ 
+   if (is_linux || is_chromeos) {
+     sources += [ "linux/audio_manager_linux.cc" ]
++  } else if (is_sefar) {
++    sources += [
++      "audio_manager_sefar.cc",
++      "sefar_audio_sink.h",
++    ]
+   }
+ 
+   if (use_alsa) {

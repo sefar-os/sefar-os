@@ -1,0 +1,12 @@
+--- a/third_party/fast_float/src/include/fast_float/float_common.h
++++ b/third_party/fast_float/src/include/fast_float/float_common.h
+@@ -381,6 +381,9 @@
+   return true;
+ }
+ 
++#if defined(__sefar__) && !defined(FLT_EVAL_METHOD) && defined(__FLT_EVAL_METHOD__)
++#define FLT_EVAL_METHOD __FLT_EVAL_METHOD__
++#endif
+ #ifndef FLT_EVAL_METHOD
+ #error "FLT_EVAL_METHOD should be defined, please include cfloat."
+ #endif

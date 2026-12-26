@@ -1,0 +1,9 @@
+# The sound service (docs/audio-plan.md, audio 2), signed with the Sefar OS
+# key into /lib/services/audio.sr (scripts/build-initrd.sh).
+[app]
+id = "org.sefar.audio"
+name = "Sound"
+name_ar = "الصوت"
+version = "1.0.0"
+developer = "Sefar OS"
+kind = "audio-service"

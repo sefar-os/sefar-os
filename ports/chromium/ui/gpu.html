@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Sefar Graphics</title>
+<style>
+:root {color-scheme:light dark; font:16px/1.55 system-ui,sans-serif}
+body {max-width:44rem;margin:4vh auto;padding:0 24px}
+small {font-weight:bold;color:light-dark(#984105,#ffad70);letter-spacing:.12em}
+h1 {font-size:2rem;margin:.25em 0}
+h2 {font-size:1.1em;margin:0}
+section {border-block-start:1px solid #8493ac66;padding:.78rem 0}
+output {display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+p {opacity:.8;margin:0 0 1.6rem}
+[data-state=pass] {color:light-dark(#006744,#8be4bb)}
+[data-state=fail] {color:light-dark(#ac3030,#ffa593)}
+</style>
+<small>SEFAR BROWSER</small>
+<h1>Graphics diagnostics</h1>
+<p>Readback checks the pixels. Run <code>display accel</code> to see which fills reached Intel hardware.</p>
+<section><h2>Canvas 2D · Page fills</h2><output id="raster">Waiting…</output></section>
+<section><h2>WebGL 2</h2><output id="webgl2">Waiting…</output></section>
+<section><h2>WebGL 1</h2><output id="webgl">Waiting…</output></section>
+<p>The WebGL renderer is independent of page fills and window composition.</p>
+<script src="gpu.js"></script>
+</html>

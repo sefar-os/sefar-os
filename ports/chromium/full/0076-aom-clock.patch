@@ -1,0 +1,36 @@
+--- a/third_party/libaom/source/libaom/aom_ports/aom_timer.h
++++ b/third_party/libaom/source/libaom/aom_ports/aom_timer.h
+@@ -33,6 +33,15 @@
+  * POSIX specific includes
+  */
+ #include <sys/time.h>
++#if defined(__sefar__)
++#include <time.h>
++static inline void aom_sefar_now(struct timeval *out) {
++  struct timespec now = {0};
++  clock_gettime(CLOCK_MONOTONIC, &now);
++  out->tv_sec = now.tv_sec;
++  out->tv_usec = now.tv_nsec / 1000;
++}
++#endif
+ 
+ /* timersub is not provided by msys at this time. */
+ #ifndef timersub
+@@ -59,6 +68,8 @@
+ static inline void aom_usec_timer_start(struct aom_usec_timer *t) {
+ #if defined(_WIN32)
+   QueryPerformanceCounter(&t->begin);
++#elif defined(__sefar__)
++  aom_sefar_now(&t->begin);
+ #else
+   gettimeofday(&t->begin, NULL);
+ #endif
+@@ -67,6 +78,8 @@
+ static inline void aom_usec_timer_mark(struct aom_usec_timer *t) {
+ #if defined(_WIN32)
+   QueryPerformanceCounter(&t->end);
++#elif defined(__sefar__)
++  aom_sefar_now(&t->end);
+ #else
+   gettimeofday(&t->end, NULL);
+ #endif

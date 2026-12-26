@@ -1,0 +1,24 @@
+--- a/third_party/libwebm/source/mkvmuxer/mkvmuxerutil.cc
++++ b/third_party/libwebm/source/mkvmuxer/mkvmuxerutil.cc
+@@ -8,7 +8,7 @@
+ 
+ #include "mkvmuxer/mkvmuxerutil.h"
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(__sefar__)
+ #include <fcntl.h>
+ #include <unistd.h>
+ #endif
+@@ -621,6 +621,12 @@
+ #ifdef _WIN32
+     (void)seed;
+     const int32 nn = rand();
++#elif defined(__sefar__)
++    (void)seed;
++    unsigned char byte;
++    if (getentropy(&byte, sizeof(byte)) != 0)
++      return 0;
++    const int32 nn = static_cast<int32>(byte) << 4;
+ #elif defined(__ANDROID__)
+     (void)seed;
+     int32 temp_num = 1;

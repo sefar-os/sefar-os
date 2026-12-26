@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sefar OS httpd</title>
+<style>
+  body { font: 16px/1.6 system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; color: #1e293b; }
+  h1 { margin-bottom: .2rem; } .muted { color: #64748b; }
+  code { background: #f1f5f9; padding: .1rem .3rem; border-radius: 4px; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 1rem; border-radius: 8px; overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>Served by Sefar OS</h1>
+<p class="muted">An independent operating system written from scratch in Rust.</p>
+<p>This page went from a file on the Sefar OS disk, through the Sefar OS kernel's own
+TCP/IP stack and a sandboxed web server process, to your browser.</p>
+<ul>
+  <li><a href="/status">/status</a>: live system status (JSON)</li>
+  <li><a href="/etc/">/etc/</a>: directory listing (read-only)</li>
+</ul>
+<p>Put your own site in <code>/disk/www</code> to replace this page.</p>
+</body>
+</html>

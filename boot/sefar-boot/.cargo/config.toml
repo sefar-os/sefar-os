@@ -1,0 +1,4 @@
+# `cargo build` makes the UEFI program; the tests run on this computer:
+# cargo test --lib --target <host> (the Makefile does).
+[build]
+target = "x86_64-unknown-uefi"

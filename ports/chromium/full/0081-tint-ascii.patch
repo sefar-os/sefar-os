@@ -1,0 +1,22 @@
+--- a/third_party/dawn/src/tint/utils/text_generator/text_generator.cc
++++ b/third_party/dawn/src/tint/utils/text_generator/text_generator.cc
+@@ -116,7 +116,9 @@
+ 
+ std::string TextGenerator::TextBuffer::MinifiedString() const {
+     /// Returns `true` if @p c is the start of an identifier codepoint.
+-    auto is_ident_char = [](char c) { return std::isalnum(c) || c == '_' || !isascii(c); };
++    auto is_ident_char = [](unsigned char c) {
++        return c >= 0x80 || c == '_' || std::isalnum(c);
++    };
+ 
+     bool previous_is_ident = false;
+     bool in_whitespace = false;
+@@ -124,7 +126,7 @@
+     for (const auto& line : lines) {
+         for (uint32_t i = 0; i < line.content.length();) {
+             auto c = line.content.at(i);
+-            if (std::isspace(c)) {
++            if (std::isspace(static_cast<unsigned char>(c))) {
+                 // Track that we are in whitespace but do not emit anything.
+                 // We will emit a whitespace character if the next non-whitespace character would
+                 // combine with the previous whitespace character to form an incorrect token.

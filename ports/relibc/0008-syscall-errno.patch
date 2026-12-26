@@ -1,0 +1,15 @@
+--- a/src/header/unistd/syscall.rs
++++ b/src/header/unistd/syscall.rs
+@@ -10,5 +10,11 @@
+     let a5 = unsafe { args.next_arg::<usize>() };
+     let a6 = unsafe { args.next_arg::<usize>() };
+ 
+-    (unsafe { sc::syscall6(sysno as usize, a1, a2, a3, a4, a5, a6) }) as c_long
++    let raw = (unsafe { sc::syscall6(sysno as usize, a1, a2, a3, a4, a5, a6) }) as c_long;
++    #[cfg(target_os = "sefar")]
++    if (-4095..=-1).contains(&raw) {
++        crate::platform::ERRNO.set((-raw) as _);
++        return -1;
++    }
++    raw
+ }

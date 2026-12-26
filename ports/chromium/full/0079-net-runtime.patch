@@ -1,0 +1,105 @@
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1801,6 +1801,15 @@
+     sources += [ "debug/stack_trace_posix.cc" ]
+   }
+ 
++  if (is_sefar) {
++    sources += [
++      "process/memory_stubs.cc",
++      "debug/elf_reader.cc",
++      "debug/elf_reader.h",
++      "threading/platform_thread_linux_base.cc",
++    ]
++  }
++
+   if (is_posix && !is_ios) {
+     sources += [ "process/process_posix.cc" ]
+   }
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1746,7 +1746,11 @@
+     }
+   }
+ 
+-  if (chrome_root_store_only) {
++  if (is_sefar) {
++    sources += [ "base/platform_mime_util_fuchsia.cc" ]
++  }
++
++  if (chrome_root_store_only || is_sefar) {
+     sources += [ "cert/test_root_certs_builtin.cc" ]
+   }
+ 
+--- a/base/threading/platform_thread_posix.cc
++++ b/base/threading/platform_thread_posix.cc
+@@ -56,6 +56,22 @@
+ #endif
+ 
+ namespace base {
++
++#if BUILDFLAG(IS_SEFAR)
++void PlatformThreadBase::SetName(const std::string& name) {
++  SetNameCommon(name);
++}
++
++namespace internal {
++PlatformPriorityOverride SetThreadTypeOverride(PlatformThreadHandle, ThreadType) {
++  return false;
++}
++
++void RemoveThreadTypeOverride(PlatformThreadHandle,
++                              const PlatformPriorityOverride&,
++                              ThreadType) {}
++}  // namespace internal
++#endif
+ 
+ void InitThreading();
+ void TerminateOnThread();
+--- a/base/process/process_posix.cc
++++ b/base/process/process_posix.cc
+@@ -3,6 +3,14 @@
+ // found in the LICENSE file.
+ 
+ #include "base/process/process.h"
++
++#if defined(__sefar__)
++#include <time.h>
++#include <sys/syscall.h>
++#include "base/files/file_util.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#endif
+ 
+ #include <errno.h>
+ #include <signal.h>
+@@ -445,6 +452,29 @@
+ }
+ #endif
+ 
++#if BUILDFLAG(IS_SEFAR)
++Time Process::CreationTime() const {
++  std::string stat;
++  if (!IsValid() || !ReadFileToStringNonBlocking(
++          FilePath("/proc").Append(NumberToString(Pid())).Append("stat"), &stat))
++    return Time();
++  // Sefar procfs reports field 22 in ticks of 10 ms since boot. The
++  // parenthesized process name can contain spaces and closing parentheses.
++  auto end = stat.rfind(')');
++  if (end == std::string::npos)
++    return Time();
++  auto fields = SplitStringPiece(std::string_view(stat).substr(end + 1), " ",
++                                 TRIM_WHITESPACE, SPLIT_WANT_NONEMPTY);
++  int64_t ticks;
++  timespec now{};
++  if (fields.size() <= 19 || !StringToInt64(fields[19], &ticks) ||
++      ticks < 0 || clock_gettime(CLOCK_MONOTONIC, &now) != 0)
++    return Time();
++  return Time::Now() - Seconds(now.tv_sec) - Nanoseconds(now.tv_nsec) +
++         Milliseconds(ticks * 10);
++}
++#endif
++
+ int Process::GetOSPriority() const {
+   DCHECK(IsValid());
+   return getpriority(PRIO_PROCESS, static_cast<id_t>(process_));

@@ -1,0 +1,18 @@
+--- a/base/process/launch_posix.cc
++++ b/base/process/launch_posix.cc
+@@ -82,6 +82,7 @@
+ 
+ namespace {
+ 
++#if !BUILDFLAG(IS_SEFAR)
+ // Set the calling thread's signal mask to new_sigmask and return
+ // the previous signal mask.
+ sigset_t SetSignalMask(const sigset_t& new_sigmask) {
+@@ -187,6 +188,7 @@
+ }
+ #endif  // !BUILDFLAG(IS_LINUX) ||
+         // (!defined(__i386__) && !defined(__x86_64__) && !defined(__arm__))
++#endif  // !BUILDFLAG(IS_SEFAR)
+ }  // anonymous namespace
+ 
+ // Functor for |ScopedDIR| (below).

@@ -1,0 +1,19 @@
+--- a/build/config/rust.gni
++++ b/build/config/rust.gni
+@@ -353,6 +353,9 @@
+   } else {
+     assert(false, "Architecture not supported")
+   }
++} else if (is_sefar) {
++  assert(current_cpu == "x64")
++  rust_abi_target = "x86_64-unknown-sefar"
+ } else if (is_mac) {
+   if (current_cpu == "arm64") {
+     rust_abi_target = "aarch64-apple-darwin"
+--- a/build/rust/known-target-triples.txt
++++ b/build/rust/known-target-triples.txt
+@@ -42,3 +42,4 @@
+ x86_64-unknown-fuchsia
+ x86_64-unknown-linux-gnu
++x86_64-unknown-sefar
+ powerpc64le-unknown-linux-gnu

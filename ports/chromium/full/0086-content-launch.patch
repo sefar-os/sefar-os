@@ -1,0 +1,13 @@
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2633,6 +2633,10 @@
+     defines += [ "CAST_TRACING_AGENT=1" ]
+   }
+ 
++  if (is_sefar) {
++    sources += [ "child_process_launcher_helper_sefar.cc" ]
++  }
++
+   if (is_fuchsia) {
+     sources += [
+       "accessibility/accessibility_tree_formatter_fuchsia.cc",

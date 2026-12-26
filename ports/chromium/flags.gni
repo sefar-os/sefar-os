@@ -1,0 +1,88 @@
+# Standalone target configuration. Chromium itself generates these in
+# //base and //base/allocator/partition_allocator with buildflag_header.
+_flag_files = [
+  {
+    header = "base/clang_profiling_buildflags.h"
+    flags = [
+      "CLANG_PROFILING",
+      "CLANG_PROFILING_INSIDE_SANDBOX",
+      "USE_CLANG_COVERAGE",
+    ]
+  },
+  {
+    header = "base/feature_buildflags.h"
+    flags = [ "ENABLE_BANNED_BASE_FEATURE_PREFIX" ]
+  },
+  {
+    header = "build/blink_buildflags.h"
+    flags = [ "USE_BLINK" ]
+  },
+  {
+    header = "base/synchronization/synchronization_buildflags.h"
+    flags = [ "ENABLE_MUTEX_PRIORITY_INHERITANCE" ]
+  },
+  {
+    header = "base/debug/debugging_buildflags.h"
+    flags = [
+      "ENABLE_COMMANDLINE_SEQUENCE_CHECKS",
+      "CAN_UNWIND_WITH_FRAME_POINTERS",
+      "DCHECK_IS_CONFIGURABLE",
+      "EXPENSIVE_DCHECKS_ARE_ON",
+      "EXPENSIVE_TEST_LOGIC_IS_ON",
+      "ENABLE_CHECK_ELISION_WARNING",
+    ]
+  },
+  {
+    header = "base/tracing_buildflags.h"
+    flags = [ "ENABLE_BASE_TRACING" ]
+  },
+  {
+    header = "base/fuzzing_buildflags.h"
+    flags = [ "USE_FUZZING_ENGINE" ]
+  },
+]
+foreach(file, _flag_files) {
+  lines = []
+  lines += [
+    "#pragma once",
+    "#include \"build/buildflag.h\"",
+  ]
+  foreach(flag, file.flags) {
+    lines += [ "#define BUILDFLAG_INTERNAL_${flag}() (0)" ]
+  }
+  write_file("$root_gen_dir/" + file.header, lines)
+}
+write_file(
+    "$root_gen_dir/partition_alloc/buildflags.h",
+    [
+      "#pragma once",
+      "#define PA_BUILDFLAG_INTERNAL_CHECKED_SPAN() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_DCHECKS_ARE_ON() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_ENABLE_BACKUP_REF_PTR_INSTANCE_TRACER() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_ENABLE_DANGLING_RAW_PTR_CHECKS() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_ENABLE_POINTER_COMPRESSION() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_HAS_64_BIT_POINTERS() (1)",
+      "#define PA_BUILDFLAG_INTERNAL_HAS_MEMORY_TAGGING() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_IS_COMPONENT_BUILD() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_MOVE_METADATA_OUT_OF_GIGACAGE_FOR_64_BITS_POINTERS() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_USE_PARTITION_ALLOC() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_USE_PARTITION_ALLOC_AS_MALLOC() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_USE_RAW_PTR_BACKUP_REF_IMPL() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_ENABLE_BACKUP_REF_PTR_SUPPORT() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_ENABLE_BRP_FOR_UNPROTECTED_IN_RELEASE_RAW_PTR() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_ENABLE_POINTER_ARITHMETIC_TRAIT_CHECK() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_RAW_PTR_ZERO_ON_CONSTRUCT() (1)",
+      "#define PA_BUILDFLAG_INTERNAL_RAW_PTR_ZERO_ON_DESTRUCT() (1)",
+      "#define PA_BUILDFLAG_INTERNAL_RAW_PTR_ZERO_ON_MOVE() (1)",
+      "#define PA_BUILDFLAG_INTERNAL_REMOVE_UNPROTECTED_IN_RELEASE_TRAIT() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_USE_RAW_PTR_ASAN_UNOWNED_IMPL() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_USE_RAW_PTR_HOOKABLE_IMPL() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_ENABLE_BACKUP_REF_PTR_SLOW_CHECKS() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_USE_PARTITION_COOKIE() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_USE_ASAN_BACKUP_REF_PTR() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_IS_ANDROID() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_IS_CHROMEOS() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_IS_DEBUG() (0)",
+      "#define PA_BUILDFLAG_INTERNAL_OFFICIAL() (1)",
+      "#define PA_BUILDFLAG_INTERNAL_FORCE_ENABLE_RAW_PTR_EXCLUSION() (0)",
+    ])

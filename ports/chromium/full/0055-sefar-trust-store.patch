@@ -1,0 +1,137 @@
+--- a/net/cert/cert_verify_proc.cc
++++ b/net/cert/cert_verify_proc.cc
+@@ -55,7 +55,7 @@
+ #include "third_party/boringssl/src/pki/signature_algorithm.h"
+ #include "url/url_canon.h"
+ 
+-#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
++#if (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)) || BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+ #include "net/cert/cert_verify_proc_builtin.h"
+ #endif
+ 
+@@ -374,7 +374,7 @@
+ 
+ }  // namespace
+ 
+-#if !(BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(CHROME_ROOT_STORE_ONLY))
++#if !((BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)) || BUILDFLAG(CHROME_ROOT_STORE_ONLY))
+ // static
+ scoped_refptr<CertVerifyProc> CertVerifyProc::CreateSystemVerifyProc(
+     scoped_refptr<CertNetFetcher> cert_net_fetcher,
+@@ -390,7 +390,7 @@
+ }
+ #endif
+ 
+-#if BUILDFLAG(IS_FUCHSIA)
++#if (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR))
+ // static
+ scoped_refptr<CertVerifyProc> CertVerifyProc::CreateBuiltinVerifyProc(
+     scoped_refptr<CertNetFetcher> cert_net_fetcher,
+--- a/net/cert/cert_verify_proc.h
++++ b/net/cert/cert_verify_proc.h
+@@ -191,7 +191,7 @@
+     kMaxValue = kChainLengthOne
+   };
+ 
+-#if !(BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(CHROME_ROOT_STORE_ONLY))
++#if !((BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)) || BUILDFLAG(CHROME_ROOT_STORE_ONLY))
+   // Creates and returns a CertVerifyProc that uses the system verifier.
+   // |cert_net_fetcher| may not be used, depending on the implementation.
+   static scoped_refptr<CertVerifyProc> CreateSystemVerifyProc(
+@@ -199,7 +199,7 @@
+       scoped_refptr<CRLSet> crl_set);
+ #endif
+ 
+-#if BUILDFLAG(IS_FUCHSIA)
++#if (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR))
+   // Creates and returns a CertVerifyProcBuiltin using the SSL SystemTrustStore.
+   static scoped_refptr<CertVerifyProc> CreateBuiltinVerifyProc(
+       scoped_refptr<CertNetFetcher> cert_net_fetcher,
+--- a/net/cert/internal/system_trust_store.h
++++ b/net/cert/internal/system_trust_store.h
+@@ -104,7 +104,7 @@
+ #endif
+ };
+ 
+-#if BUILDFLAG(IS_FUCHSIA)
++#if (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR))
+ // Creates an instance of SystemTrustStore that wraps the current platform's SSL
+ // trust store. This cannot return nullptr.
+ NET_EXPORT std::unique_ptr<SystemTrustStore> CreateSslSystemTrustStore();
+--- a/net/cert/internal/system_trust_store.cc
++++ b/net/cert/internal/system_trust_store.cc
+@@ -33,7 +33,7 @@
+ #include "net/base/features.h"
+ #include "net/cert/internal/trust_store_mac.h"
+ #include "net/cert/x509_util_apple.h"
+-#elif BUILDFLAG(IS_FUCHSIA)
++#elif (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR))
+ #include "third_party/boringssl/src/include/openssl/pool.h"
+ #elif BUILDFLAG(IS_WIN)
+ #include "net/cert/internal/trust_store_win.h"
+@@ -282,11 +282,15 @@
+       base::BindOnce(&InitializeTrustCacheForCRSOnWorkerThread));
+ }
+ 
+-#elif BUILDFLAG(IS_FUCHSIA)
++#elif (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR))
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_SEFAR)
++constexpr char kRootCertsFileFuchsia[] = "/etc/ssl/cert.pem";
++#else
+ constexpr char kRootCertsFileFuchsia[] = "/config/ssl/cert.pem";
++#endif
+ 
+ class FuchsiaSystemCerts {
+  public:
+--- a/services/cert_verifier/cert_verifier_creation.cc
++++ b/services/cert_verifier/cert_verifier_creation.cc
+@@ -25,7 +25,7 @@
+ #include "net/cert/multi_log_ct_verifier.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_FUCHSIA)
++#if (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR))
+ #include "net/cert/cert_verify_proc_builtin.h"
+ #include "net/cert/internal/system_trust_store.h"
+ #endif
+@@ -101,7 +101,7 @@
+       scoped_refptr<net::CTPolicyEnforcer> ct_policy_enforcer,
+       const net::CertVerifyProc::InstanceParams& instance_params,
+       std::optional<network_time::TimeTracker> time_tracker) {
+-#if BUILDFLAG(IS_FUCHSIA)
++#if (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR))
+     return net::CreateCertVerifyProcBuiltin(
+         std::move(cert_net_fetcher), std::move(crl_set), std::move(ct_verifier),
+         std::move(ct_policy_enforcer), net::CreateSslSystemTrustStore(),
+@@ -200,7 +200,7 @@
+ }  // namespace
+ 
+ bool IsUsingCertNetFetcher() {
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) ||      \
++#if BUILDFLAG(IS_ANDROID) || (BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)) ||      \
+     BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+   return true;
+ #else
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -177,7 +177,7 @@
+     ":chrome_root_store_types",
+     "//base",
+   ]
+-  if (chrome_root_store_supported || is_fuchsia) {
++  if (chrome_root_store_supported || is_fuchsia || is_sefar) {
+     deps += [ "//net/data/ssl/chrome_root_store:gen_root_store_inc" ]
+     if (!is_android) {
+       sources += [ "cert/ev_root_ca_metadata_data.cc" ]
+@@ -3860,7 +3860,7 @@
+     deps += [ "//components/winhttp" ]
+   }
+ 
+-  if (chrome_root_store_supported || is_fuchsia) {
++  if (chrome_root_store_supported || is_fuchsia || is_sefar) {
+     sources += [ "cert/ev_root_ca_metadata_unittest.cc" ]
+     deps += [ "//net/data/ssl/chrome_root_store:gen_root_store_test_inc" ]
+ 

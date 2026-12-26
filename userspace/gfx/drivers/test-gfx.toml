@@ -1,0 +1,9 @@
+# Kernel tests only: p3test as a display driver (its gfx checks run as a
+# driver the kernel started; the card it names is QEMU's std VGA).
+[app]
+id = "org.sefar.test.gfx"
+name = "Test display driver"
+version = "1.0.0"
+developer = "Sefar OS tests"
+kind = "display-driver"
+devices = ["1234:1111"]

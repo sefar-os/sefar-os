@@ -1,0 +1,15 @@
+[package]
+name = "p3test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "p3test"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+libsefar = { path = "../libsefar" }
+sefar-3d = { path = "../../crates/sefar-3d" }

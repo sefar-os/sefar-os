@@ -1,0 +1,16 @@
+Copyright (c) 2026 NET SERVICE OGX
+Created by MIMMI MOHAMMED ELDJILALI
+
+These are our own files that are built into other projects, and patches to
+them. For every file in this folder that is not listed below or marked
+otherwise: MIT (../LICENSE-MIT) or Apache-2.0 (../LICENSE-APACHE), at your
+option.
+
+- A patch (*.patch) is under the license of the files it changes.
+- chromium/platform-sefar.cc, chromium/child_process_launcher_helper_sefar.cc
+  and chromium/renderer_main_platform_delegate_sefar.cc keep parts of V8's and
+  Chromium's own files: BSD-3-Clause, as those projects.
+- relibc/overlay/sefar-sc/src/macros.rs is the Rust Project's `sc` crate:
+  Copyright 2014 The Rust Project Developers, MIT or Apache-2.0.
+- relibc/overlay/sefar/epoll.rs is adapted from relibc: MIT, Copyright (c)
+  2018 Redox OS.

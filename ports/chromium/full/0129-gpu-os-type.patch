@@ -1,0 +1,12 @@
+--- a/gpu/config/gpu_control_list.cc
++++ b/gpu/config/gpu_control_list.cc
+@@ -840,6 +840,9 @@
+   return kOsFuchsia;
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OPENBSD)
+   return kOsLinux;
++#elif BUILDFLAG(IS_SEFAR)
++  // Sefar has no GPU list entries of its own yet; Linux's are the closest.
++  return kOsLinux;
+ #elif BUILDFLAG(IS_MAC)
+   return kOsMacosx;
+ #elif BUILDFLAG(IS_IOS)

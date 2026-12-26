@@ -1,0 +1,91 @@
+--- a/base/files/file_path.rs
++++ b/base/files/file_path.rs
+@@ -15,9 +15,9 @@
+         #[namespace = "base"]
+         pub type FilePath;
+ 
+-        #[cfg(target_family = "unix")]
++        #[cfg(any(target_os = "sefar", target_family = "unix"))]
+         fn CreateFilePathFromBytes(bytes: &[u8]) -> UniquePtr<FilePath>;
+-        #[cfg(target_family = "unix")]
++        #[cfg(any(target_os = "sefar", target_family = "unix"))]
+         fn FilePathToBytes(path: &FilePath) -> &[u8];
+ 
+         #[cfg(target_family = "windows")]
+@@ -41,6 +41,10 @@
+ 
+ impl ffi::FilePath {
+     pub fn from_path(path: &Path) -> UniquePtr<Self> {
++        #[cfg(target_os = "sefar")]
++        {
++            ffi::CreateFilePathFromBytes(path.as_os_str().as_encoded_bytes())
++        }
+         #[cfg(unix)]
+         {
+             use std::os::unix::ffi::OsStrExt;
+@@ -52,11 +56,15 @@
+             let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+             ffi::CreateFilePathFromWide(&wide)
+         }
+-        #[cfg(not(any(unix, windows)))]
++        #[cfg(not(any(unix, windows, target_os = "sefar")))]
+         compile_error!("Unsupported platform for base::FilePath FFI");
+     }
+ 
+     pub fn to_path_buf(&self) -> PathBuf {
++        #[cfg(target_os = "sefar")]
++        {
++            self.as_path().to_path_buf()
++        }
+         #[cfg(unix)]
+         {
+             use std::os::unix::ffi::OsStringExt;
+@@ -69,8 +77,15 @@
+             let wide = ffi::FilePathToWide(self);
+             PathBuf::from(std::ffi::OsString::from_wide(wide))
+         }
+-        #[cfg(not(any(unix, windows)))]
++        #[cfg(not(any(unix, windows, target_os = "sefar")))]
+         compile_error!("Unsupported platform for base::FilePath FFI");
++    }
++
++    #[cfg(target_os = "sefar")]
++    pub fn as_os_str(&self) -> &std::ffi::OsStr {
++        // SAFETY: Sefar's std uses sys::os_str::bytes. Every byte sequence
++        // is a valid native path encoding and the borrow is tied to self.
++        unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(ffi::FilePathToBytes(self)) }
+     }
+ 
+     /// Note: `as_os_str` and `as_path` are Unix-only because Unix platforms
+@@ -83,7 +98,7 @@
+         std::ffi::OsStr::from_bytes(ffi::FilePathToBytes(self))
+     }
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "sefar"))]
+     pub fn as_path(&self) -> &Path {
+         Path::new(self.as_os_str())
+     }
+@@ -93,7 +108,7 @@
+     }
+ 
+     /// Borrows `FilePath::value()` directly from C++ as a byte slice (no copy).
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "sefar"))]
+     fn comparison_key(&self) -> &[u8] {
+         ffi::FilePathToBytes(self)
+     }
+--- a/third_party/rust/cxx/chromium_integration/run_cxxbridge.py
++++ b/third_party/rust/cxx/chromium_integration/run_cxxbridge.py
+@@ -62,6 +62,11 @@
+       line = line.strip()
+       cxxbridge_args.append(f"--cfg={line}")
+ 
++  # Sefar has no Rust target_family. Give cxxbridge an explicit value
++  # so comparisons with "unix" and "windows" both evaluate to false.
++  if ('--cfg=target_os="sefar"' in cxxbridge_args and
++      not any(arg.startswith('--cfg=target_family=') for arg in cxxbridge_args)):
++    cxxbridge_args.append('--cfg=target_family="sefar"')
+   return cxxbridge_args
+ 
+ 

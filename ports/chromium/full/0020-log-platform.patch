@@ -1,0 +1,14 @@
+--- a/v8/src/logging/log-file.cc
++++ b/v8/src/logging/log-file.cc
+@@ -72,7 +72,11 @@
+   }
+   msg << kNext << Version::IsCandidate();
+   msg.WriteToLogFile();
++#if V8_OS_SEFAR
++  msg << "v8-platform" << kNext << "sefar" << kNext << V8_TARGET_OS_STRING;
++#else
+   msg << "v8-platform" << kNext << V8_OS_STRING << kNext << V8_TARGET_OS_STRING;
++#endif
+   msg.WriteToLogFile();
+ }
+ 

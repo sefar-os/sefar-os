@@ -1,0 +1,23 @@
+--- a/base/process/process_posix.cc
++++ b/base/process/process_posix.cc
+@@ -353,6 +353,12 @@
+ 
+ #if !BUILDFLAG(IS_IOS) || (BUILDFLAG(USE_BLINK) && TARGET_OS_SIMULATOR)
+ bool Process::TerminateInternal(int exit_code, bool wait) const {
++#if BUILDFLAG(IS_SEFAR)
++  // The native process manager authorizes termination against parentage.
++  if (syscall(__NR_terminate, static_cast<long>(process_), 0L, 0L, 0L, 0L, 0L) < 0)
++    return false;
++  return !wait || WaitForExit(nullptr);
++#else
+   // |wait| is always false when terminating badly-behaved processes.
+   const bool maybe_compromised =
+       !wait && exit_code == Process::kResultCodeKilledBadMessage;
+@@ -376,6 +383,7 @@
+     return false;
+   }
+   return WaitForExit(nullptr);
++#endif
+ }
+ #endif
+ 

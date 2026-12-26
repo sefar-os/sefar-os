@@ -1,0 +1,15 @@
+[package]
+name = "wltest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wltest"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+sefar-picture = { path = "../../crates/picture" }
+libsefar = { path = "../libsefar" }

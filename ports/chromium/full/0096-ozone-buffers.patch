@@ -1,0 +1,54 @@
+--- a/gpu/command_buffer/service/shared_image/shared_image_factory.cc
++++ b/gpu/command_buffer/service/shared_image/shared_image_factory.cc
+@@ -204,7 +204,8 @@
+     case gfx::IO_SURFACE_BUFFER:
+       return "platform";
+ #endif
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_SEFAR)
+     case gfx::NATIVE_PIXMAP:
+       return "platform";
+ #endif
+--- a/gpu/command_buffer/service/shared_image/ozone_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/ozone_image_backing.cc
+@@ -142,11 +142,14 @@
+ #if BUILDFLAG(IS_FUCHSIA)
+   NOTREACHED() << "Cannot get single plane from GPU memory buffer";
+ #else
++#if !BUILDFLAG(IS_SEFAR)
++  // Sefar shared memory planes are always linear and carry no DRM modifier.
+   DCHECK(native_pixmap_handle.modifier == 0);
++#endif
+   auto& planes = native_pixmap_handle.planes;
+-  CHECK(!planes.empty());
+-  DCHECK(index < planes.size());
+-  planes[0] = std::move(planes[index]);
++  CHECK_LT(index, planes.size());
++  if (index != 0)
++    planes[0] = std::move(planes[index]);
+   planes.resize(1);
+   return gfx::GpuMemoryBufferHandle(std::move(native_pixmap_handle));
+ #endif  // BUILDFLAG(IS_FUCHSIA)
+--- a/gpu/ipc/service/gpu_init.cc
++++ b/gpu/ipc/service/gpu_init.cc
+@@ -1039,7 +1039,7 @@
+   ui::OzonePlatform::GetInstance()->AfterSandboxEntry();
+   [[maybe_unused]] auto* factory =
+       ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
+-  bool filter_set = false;
++  [[maybe_unused]] bool filter_set = false;
+ #if BUILDFLAG(ENABLE_VULKAN)
+   if (gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] ==
+           kGpuFeatureStatusEnabled &&
+--- a/gpu/ipc/service/gpu_init_ozone.cc
++++ b/gpu/ipc/service/gpu_init_ozone.cc
+@@ -79,7 +79,7 @@
+   ui::OzonePlatform::GetInstance()->AfterSandboxEntry();
+   [[maybe_unused]] auto* factory =
+       ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
+-  bool filter_set = false;
++  [[maybe_unused]] bool filter_set = false;
+ #if BUILDFLAG(ENABLE_VULKAN)
+   if (gpu_feature_info.IsFeatureEnabled(GPU_FEATURE_TYPE_VULKAN) &&
+       factory->SupportsDrmModifiersFilter()) {

@@ -1,0 +1,14 @@
+--- a/third_party/libxslt/BUILD.gn
++++ b/third_party/libxslt/BUILD.gn
+@@ -92,7 +92,10 @@
+   }
+ 
+   cflags = []
+-  if (is_linux || is_chromeos || is_android || is_fuchsia) {
++  if (is_sefar) {
++    cflags += [ "-DHAVE_CLOCK_GETTIME=1" ]
++  }
++  if (is_linux || is_chromeos || is_android || is_fuchsia || is_sefar) {
+     include_dirs = [ "linux" ]
+   } else if (is_win) {
+     include_dirs = [ "win32" ]

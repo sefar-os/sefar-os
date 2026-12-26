@@ -1,0 +1,190 @@
+--- a/base/process/process_metrics.h
++++ b/base/process/process_metrics.h
+@@ -311,7 +311,7 @@
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) ||      \
+     BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_AIX) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)
+ // Data about system-wide memory consumption. Available on Windows, Mac, Linux,
+ // Android and Chrome OS.
+ //
+--- a/base/files/drive_info_posix.cc
++++ b/base/files/drive_info_posix.cc
+@@ -119,6 +119,8 @@
+   }
+ 
+   return drive_info;
++#elif BUILDFLAG(IS_SEFAR)
++  return std::nullopt;  // No per-volume hardware metadata in Sefar yet.
+ #endif
+ }
+ 
+--- a/base/process/process_metrics_posix.cc
++++ b/base/process/process_metrics_posix.cc
+@@ -50,7 +50,7 @@
+ static const rlim_t kSystemDefaultMaxFds = 8192;
+ #elif BUILDFLAG(IS_FREEBSD)
+ static const rlim_t kSystemDefaultMaxFds = 8192;
+-#elif BUILDFLAG(IS_NETBSD)
++#elif BUILDFLAG(IS_NETBSD) || BUILDFLAG(IS_SEFAR)
+ static const rlim_t kSystemDefaultMaxFds = 1024;
+ #elif BUILDFLAG(IS_OPENBSD)
+ static const rlim_t kSystemDefaultMaxFds = 256;
+--- a/base/posix/can_lower_nice_to.cc
++++ b/base/posix/can_lower_nice_to.cc
+@@ -50,7 +50,12 @@
+   if (getrlimit(RLIMIT_NICE, &rlim) != 0) {
+     return false;
+   }
+-  const int lowest_nice_allowed = NZERO - static_cast<int>(rlim.rlim_cur);
++#if BUILDFLAG(IS_SEFAR)
++  constexpr int kNiceZero = 20;
++#else
++  constexpr int kNiceZero = NZERO;
++#endif
++  const int lowest_nice_allowed = kNiceZero - static_cast<int>(rlim.rlim_cur);
+ 
+   // And lowering niceness to |nice_value| is allowed if it is greater than or
+   // equal to the limit:
+--- a/base/process/launch_posix.cc
++++ b/base/process/launch_posix.cc
+@@ -201,7 +201,7 @@
+ // Automatically closes |DIR*|s.
+ typedef std::unique_ptr<DIR, ScopedDIRClose> ScopedDIR;
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_AIX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_AIX) || BUILDFLAG(IS_SEFAR)
+ static const char kFDDir[] = "/proc/self/fd";
+ #elif BUILDFLAG(IS_SOLARIS)
+ static const char kFDDir[] = "/dev/fd";
+--- a/base/process/process_posix.cc
++++ b/base/process/process_posix.cc
+@@ -132,7 +132,13 @@
+                  uint64_t{max_sleep_time_usecs}));
+     // usleep() will return 0 and set errno to EINTR on receipt of a signal
+     // such as SIGCHLD.
++#if BUILDFLAG(IS_SEFAR)
++    timespec delay{sleep_time_usecs / 1000000,
++                   static_cast<long>(sleep_time_usecs % 1000000) * 1000};
++    nanosleep(&delay, nullptr);
++#else
+     usleep(sleep_time_usecs);
++#endif
+     ret_pid = HANDLE_EINTR(waitpid(handle, status, WNOHANG));
+ 
+     if ((max_sleep_time_usecs < kMaxSleepInMicroseconds) &&
+--- a/base/memory/discardable_shared_memory.cc
++++ b/base/memory/discardable_shared_memory.cc
+@@ -438,6 +438,8 @@
+   // the reusable bit, which allows both Activity Monitor and memory-infra to
+   // correctly track the pages.
+ #define MADV_PURGE_ARGUMENT MADV_FREE_REUSABLE
++#elif BUILDFLAG(IS_SEFAR)
++#define MADV_PURGE_ARGUMENT MADV_DONTNEED
+ #else
+ #define MADV_PURGE_ARGUMENT MADV_FREE
+ #endif
+--- a/base/memory/platform_shared_memory_region.h
++++ b/base/memory/platform_shared_memory_region.h
+@@ -104,7 +104,7 @@
+ #if BUILDFLAG(IS_FUCHSIA)
+     kNotVmo,
+ #endif
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_SEFAR)
+     kFcntlFailed,
+     kReadOnlyFdNotReadOnly,
+     kUnexpectedReadOnlyFd,
+--- a/base/message_loop/message_pump_epoll.cc
++++ b/base/message_loop/message_pump_epoll.cc
+@@ -41,7 +41,10 @@
+ std::atomic_bool g_use_poll = false;
+ 
+ constexpr std::pair<uint32_t, short int> kEpollToPollEvents[] = {
+-    {EPOLLIN, POLLIN},   {EPOLLOUT, POLLOUT}, {EPOLLRDHUP, POLLRDHUP},
++    {EPOLLIN, POLLIN},   {EPOLLOUT, POLLOUT},
++#if defined(POLLRDHUP)
++    {EPOLLRDHUP, POLLRDHUP},
++#endif
+     {EPOLLPRI, POLLPRI}, {EPOLLERR, POLLERR}, {EPOLLHUP, POLLHUP}};
+ 
+ void SetEventsForPoll(const uint32_t epoll_events, struct pollfd* poll_entry) {
+--- a/base/time/time_now_posix.cc
++++ b/base/time/time_now_posix.cc
+@@ -77,6 +77,10 @@
+ 
+ namespace subtle {
+ Time TimeNowIgnoringOverride() {
++#if BUILDFLAG(IS_SEFAR)
++  return Time() + Microseconds(ClockNow(CLOCK_REALTIME) +
++                               Time::kMicrosecondsFromWindowsToUnixEpoch);
++#else
+   struct timeval tv;
+   struct timezone tz = {0, 0};  // UTC
+   CHECK(gettimeofday(&tv, &tz) == 0);
+@@ -86,6 +90,7 @@
+   return Time() +
+          Microseconds((tv.tv_sec * Time::kMicrosecondsPerSecond + tv.tv_usec) +
+                       Time::kMicrosecondsFromWindowsToUnixEpoch);
++#endif
+ }
+ 
+ Time TimeNowFromSystemTimeIgnoringOverride() {
+--- a/base/trace_event/process_memory_dump.cc
++++ b/base/trace_event/process_memory_dump.cc
+@@ -161,6 +161,11 @@
+     for (size_t i = 0; i < page_count; i++) {
+       accumulate_page_if_resident(i, vec[i].VirtualAttributes.Valid);
+     }
++#elif BUILDFLAG(IS_SEFAR)
++    // Sefar does not expose per-page residency via mincore.
++    std::ignore = chunk_start;
++    std::ignore = accumulate_page_if_resident;
++    if (page_count != 0) return std::nullopt;
+ #elif BUILDFLAG(IS_FUCHSIA)
+     // TODO(crbug.com/42050620): Implement counting resident bytes.
+     // For now, log and avoid unused variable warnings.
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1785,11 +1785,16 @@
+       "profiler/module_cache_posix.cc",
+       "profiler/stack_base_address_posix.cc",
+       "profiler/stack_base_address_posix.h",
++    ]
++    # Sefar has no signal-based sampling profiler yet.
++    if (!is_sefar) {
++      sources += [
+       "profiler/stack_copier_signal.cc",
+       "profiler/stack_copier_signal.h",
+       "profiler/thread_delegate_posix.cc",
+       "profiler/thread_delegate_posix.h",
+-    ]
++      ]
++    }
+   }
+ 
+   if (is_posix && !is_android) {
+@@ -2656,7 +2661,8 @@
+     sources += [ "trace_event/malloc_dump_provider_win.cc" ]
+   } else if (is_apple) {
+     sources += [ "trace_event/malloc_dump_provider_apple.cc" ]
+-  } else if (is_fuchsia) {
++  } else if (is_fuchsia || is_sefar) {
++    # Shared implementation for systems without mallinfo.
+     sources += [ "trace_event/malloc_dump_provider_fuchsia.cc" ]
+   } else {
+     sources += [ "trace_event/malloc_dump_provider_mallinfo.cc" ]
+--- a/base/process/process_metrics_posix.cc
++++ b/base/process/process_metrics_posix.cc
+@@ -136,8 +136,8 @@
+   return stats.size_in_use;
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+   return GetMallocUsageMallinfo();
+-#elif BUILDFLAG(IS_FUCHSIA)
+-  // TODO(fuchsia): Not currently exposed. https://crbug.com/735087.
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)
++  // The system allocator does not expose its own heap statistics.
+   return 0;
+ #endif
+ }

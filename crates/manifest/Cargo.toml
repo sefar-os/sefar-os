@@ -1,0 +1,11 @@
+[package]
+name = "sefar-manifest"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "The description file (sefar.toml) of Sefar OS apps: read and checked, written from scratch (no_std)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

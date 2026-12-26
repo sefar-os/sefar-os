@@ -1,0 +1,15 @@
+--- a/media/capture/video/create_video_capture_device_factory.cc
++++ b/media/capture/video/create_video_capture_device_factory.cc
+@@ -85,6 +85,12 @@
+   return std::make_unique<VideoCaptureDeviceFactoryFuchsia>();
+ #elif BUILDFLAG(IS_IOS)
+   return CreateFakeVideoCaptureDeviceFactory();
++#elif BUILDFLAG(IS_SEFAR)
++  // No cameras yet: an empty list. Without a factory the capture process
++  // falls whenever a page asks for one.
++  auto none = std::make_unique<FakeVideoCaptureDeviceFactory>();
++  none->SetToCustomDevicesConfig({});
++  return none;
+ #else
+   NOTIMPLEMENTED();
+   return nullptr;

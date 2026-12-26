@@ -1,0 +1,1266 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 465e93a..7bfa358 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -579,8 +579,6 @@ dependencies = [
+ [[package]]
+ name = "sc"
+ version = "0.2.7"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "010e18bd3bfd1d45a7e666b236c78720df0d9a7698ebaa9c1c559961eb60a38b"
+ 
+ [[package]]
+ name = "scopeguard"
+diff --git a/Cargo.toml b/Cargo.toml
+index 3eab231..ceec726 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -78,6 +78,7 @@ redox_syscall = "0.10"
+ cc = "1"
+ 
+ [dependencies]
++sc = "0.2.7"
+ bitflags.workspace = true
+ arrayvec = { version = "0.7.6", default-features = false }
+ cbitset = "0.2"
+@@ -125,7 +126,7 @@ default-features = false
+ features = ["elf", "read_core"]
+ 
+ [target.'cfg(target_os = "linux")'.dependencies]
+-sc = "0.2.7"
++
+ 
+ [target.'cfg(target_os = "redox")'.dependencies]
+ redox_syscall.workspace = true
+@@ -152,4 +153,6 @@ panic = "abort"
+ panic = "abort"
+ 
+ [patch.crates-io]
++# Sefar PAL: native call numbers and register bindings.
++sc = { path = "sefar-sc" }
+ redox_syscall = {git = "https://gitlab.redox-os.org/redox-os/kernel/"}
+diff --git a/cbindgen.globdefs.toml b/cbindgen.globdefs.toml
+index 3f8cd4d..5792a11 100644
+--- a/cbindgen.globdefs.toml
++++ b/cbindgen.globdefs.toml
+@@ -3,6 +3,7 @@
+ [defines]
+ "target_os=redox" = "__redox__"
+ "target_os=linux" = "__linux__"
++"target_os=sefar" = "__sefar__"
+ "target_pointer_width=64" = "__LP64__"
+ "target_pointer_width=32" = "__ILP32__"
+ "target_arch=x86" = "__i386__"
+diff --git a/src/c/wchar.c b/src/c/wchar.c
+new file mode 100644
+index 0000000..6117bd7
+--- /dev/null
++++ b/src/c/wchar.c
+@@ -0,0 +1,11 @@
++typedef __WCHAR_TYPE__ wchar_t;
++double wcstod(const wchar_t *nptr, wchar_t **endptr);
++
++// Sefar OS: libc++ needs these two; relibc parses wide numbers as double.
++float wcstof(const wchar_t *nptr, wchar_t **endptr) {
++    return (float)wcstod(nptr, endptr);
++}
++
++long double wcstold(const wchar_t *nptr, wchar_t **endptr) {
++    return (long double)wcstod(nptr, endptr);
++}
+diff --git a/src/crt0/src/lib.rs b/src/crt0/src/lib.rs
+index fef86f6..8ffab01 100644
+--- a/src/crt0/src/lib.rs
++++ b/src/crt0/src/lib.rs
+@@ -103,3 +103,16 @@ pub extern "C" fn relibc_panic(_pi: &::core::panic::PanicInfo) -> ! {
+ pub unsafe fn rust_begin_unwind(pi: &::core::panic::PanicInfo) -> ! {
+     relibc_panic(pi)
+ }
++
++// Sefar OS: the ELF note "Sefar" (type 1, ABI version 1) marks a native
++// Sefar program, so the kernel gives it Sefar's system calls, not Linux's.
++#[cfg(target_os = "sefar")]
++global_asm!(
++    ".pushsection .note.sefar, \"a\", @note",
++    ".balign 4",
++    ".long 6, 4, 1",
++    ".asciz \"Sefar\"",
++    ".balign 4",
++    ".long 1",
++    ".popsection",
++);
+diff --git a/src/header/_paths/mod.rs b/src/header/_paths/mod.rs
+index 7c391b4..c3b3710 100644
+--- a/src/header/_paths/mod.rs
++++ b/src/header/_paths/mod.rs
+@@ -1,6 +1,6 @@
+ //! Implementation specific, non-standard path aliases
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ mod sys;
+ 
+diff --git a/src/header/assert/mod.rs b/src/header/assert/mod.rs
+index 4ac7486..60acbaa 100644
+--- a/src/header/assert/mod.rs
++++ b/src/header/assert/mod.rs
+@@ -37,5 +37,5 @@ pub unsafe extern "C" fn __assert_fail(
+ 
+     eprintln!("{}: {}:{}: Assertion `{}` failed.", func, file, line, cond);
+ 
+-    core::intrinsics::abort();
++    unsafe { core::arch::asm!("ud2", options(noreturn)) };
+ }
+diff --git a/src/header/bits_mode-t/mod.rs b/src/header/bits_mode-t/mod.rs
+index 3870f55..038fbd5 100644
+--- a/src/header/bits_mode-t/mod.rs
++++ b/src/header/bits_mode-t/mod.rs
+@@ -1,12 +1,12 @@
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ use crate::platform::types::c_uint;
+ 
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "sefar")))]
+ use crate::platform::types::c_int;
+ 
+ /// Used for some file attributes.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub type mode_t = c_uint;
+ /// Used for some file attributes.
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "sefar")))]
+ pub type mode_t = c_int;
+diff --git a/src/header/bits_nlink-t/mod.rs b/src/header/bits_nlink-t/mod.rs
+index ca997e7..26687de 100644
+--- a/src/header/bits_nlink-t/mod.rs
++++ b/src/header/bits_nlink-t/mod.rs
+@@ -1,7 +1,7 @@
+ /// Used for link counts.
+-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++#[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+ pub type nlink_t = crate::platform::types::c_uint;
+ 
+ /// Used for link counts.
+-#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
++#[cfg(not(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64")))]
+ pub type nlink_t = crate::platform::types::c_ulong;
+diff --git a/src/header/bits_open-flags/mod.rs b/src/header/bits_open-flags/mod.rs
+index a1459bc..64500a1 100644
+--- a/src/header/bits_open-flags/mod.rs
++++ b/src/header/bits_open-flags/mod.rs
+@@ -1,6 +1,6 @@
+ pub use self::sys::*;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 
+diff --git a/src/header/bits_suseconds-t/mod.rs b/src/header/bits_suseconds-t/mod.rs
+index 19b9a73..5bc0212 100644
+--- a/src/header/bits_suseconds-t/mod.rs
++++ b/src/header/bits_suseconds-t/mod.rs
+@@ -1,12 +1,12 @@
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ use crate::platform::types::c_long;
+ 
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "sefar")))]
+ use crate::platform::types::c_int;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ /// Used for time in microseconds.
+ pub type suseconds_t = c_long;
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "sefar")))]
+ /// Used for time in microseconds.
+ pub type suseconds_t = c_int;
+diff --git a/src/header/bits_sys_stat/mod.rs b/src/header/bits_sys_stat/mod.rs
+index 9205189..ca2a237 100644
+--- a/src/header/bits_sys_stat/mod.rs
++++ b/src/header/bits_sys_stat/mod.rs
+@@ -2,9 +2,9 @@
+ pub type blkcnt_t = crate::platform::types::c_longlong;
+ 
+ /// Used for block sizes.
+-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++#[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+ pub type blksize_t = crate::platform::types::c_int;
+ 
+ /// Used for block sizes.
+-#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
++#[cfg(not(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64")))]
+ pub type blksize_t = crate::platform::types::c_long;
+diff --git a/src/header/fcntl/mod.rs b/src/header/fcntl/mod.rs
+index 4abdb6b..afe508d 100644
+--- a/src/header/fcntl/mod.rs
++++ b/src/header/fcntl/mod.rs
+@@ -18,7 +18,7 @@ pub use crate::header::bits_open_flags::*;
+ 
+ use super::errno::EINVAL;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 
+diff --git a/src/header/grp/mod.rs b/src/header/grp/mod.rs
+index ed474c0..586f9ce 100644
+--- a/src/header/grp/mod.rs
++++ b/src/header/grp/mod.rs
+@@ -31,7 +31,7 @@ use super::{
+ };
+ 
+ /// cbindgen:ignore
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ const SEPARATOR: char = ':';
+ 
+ /// cbindgen:ignore
+diff --git a/src/header/limits/mod.rs b/src/header/limits/mod.rs
+index 19df8d4..1d38da7 100644
+--- a/src/header/limits/mod.rs
++++ b/src/header/limits/mod.rs
+@@ -71,7 +71,7 @@ pub const MB_LEN_MAX: c_int = 4;
+ 
+ // TODO: 4096 for most architectures as determined by a quick grep of musl's source; need a better
+ // way to determine it for other archs or to hard code a value.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub const PAGE_SIZE: usize = 4096;
+ 
+ // These POSIX symbols must have these values regardless of OS
+diff --git a/src/header/link/mod.rs b/src/header/link/mod.rs
+index a31d267..6d913e9 100644
+--- a/src/header/link/mod.rs
++++ b/src/header/link/mod.rs
+@@ -25,11 +25,11 @@ pub unsafe extern "C" fn dl_iterate_phdr(
+     data: *mut c_void,
+ ) -> c_int {
+     let Some(tcb) = (unsafe { Tcb::current() }) else {
+-        return 0;
++        return unsafe { static_iterate_phdr(callback, data) };
+     };
+ 
+     if tcb.linker_ptr.is_null() {
+-        return 0;
++        return unsafe { static_iterate_phdr(callback, data) };
+     }
+ 
+     unsafe {
+@@ -37,3 +37,37 @@ pub unsafe extern "C" fn dl_iterate_phdr(
+         linker.dl_iterate_phdr(callback, data)
+     }
+ }
++
++/// A statically linked program has no dynamic linker to list its objects:
++/// report the program itself, found through the ELF header the linker maps
++/// at `__ehdr_start` (as musl does). libunwind finds C++ exception unwind
++/// tables this way.
++#[cfg(target_os = "sefar")]
++unsafe fn static_iterate_phdr(callback: dl_iterate_phdr_callback, data: *mut c_void) -> c_int {
++    unsafe extern "C" {
++        static __ehdr_start: [u8; 64];
++    }
++    let Some(cb) = callback else {
++        return 0;
++    };
++    let ehdr = (&raw const __ehdr_start).cast::<u8>();
++    // Elf64_Ehdr: e_phoff at 32 (u64), e_phnum at 56 (u16).
++    let phoff = unsafe { ehdr.add(32).cast::<u64>().read_unaligned() } as usize;
++    let phnum = unsafe { ehdr.add(56).cast::<u16>().read_unaligned() };
++    let mut info = dl_phdr_info {
++        dlpi_addr: 0,
++        dlpi_name: c"".as_ptr(),
++        dlpi_phdr: unsafe { ehdr.add(phoff) }.cast::<ProgramHeader>(),
++        dlpi_phnum: phnum,
++        dlpi_adds: 1,
++        dlpi_subs: 0,
++        dlpi_tls_modid: 0,
++        dlpi_tls_data: core::ptr::null_mut(),
++    };
++    unsafe { cb(&raw mut info, core::mem::size_of::<dl_phdr_info>(), data) }
++}
++
++#[cfg(not(target_os = "sefar"))]
++unsafe fn static_iterate_phdr(_callback: dl_iterate_phdr_callback, _data: *mut c_void) -> c_int {
++    0
++}
+diff --git a/src/header/netdb/mod.rs b/src/header/netdb/mod.rs
+index f559e44..8b050df 100644
+--- a/src/header/netdb/mod.rs
++++ b/src/header/netdb/mod.rs
+@@ -24,7 +24,7 @@ use crate::{
+     platform::types::{c_char, c_int, c_void, uint32_t},
+ };
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 
+diff --git a/src/header/pwd/mod.rs b/src/header/pwd/mod.rs
+index a4e7091..6e5c5e8 100644
+--- a/src/header/pwd/mod.rs
++++ b/src/header/pwd/mod.rs
+@@ -20,18 +20,18 @@ use crate::{
+     raw_cell::RawCell,
+ };
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ mod linux;
+ #[cfg(target_os = "redox")]
+ mod redox;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ use self::linux as sys;
+ #[cfg(target_os = "redox")]
+ use self::redox as sys;
+ 
+ /// cbindgen:ignore
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ const SEPARATOR: u8 = b':';
+ 
+ /// cbindgen:ignore
+diff --git a/src/header/shadow/mod.rs b/src/header/shadow/mod.rs
+index d281d04..a97251e 100644
+--- a/src/header/shadow/mod.rs
++++ b/src/header/shadow/mod.rs
+@@ -24,7 +24,7 @@ use crate::{
+ use super::errno::{ENOENT, ERANGE};
+ 
+ /// cbindgen:ignore
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ const SEPARATOR: char = ':';
+ 
+ /// cbindgen:ignore
+diff --git a/src/header/signal/cbindgen.toml b/src/header/signal/cbindgen.toml
+index 76fe71b..0af7fef 100644
+--- a/src/header/signal/cbindgen.toml
++++ b/src/header/signal/cbindgen.toml
+@@ -53,7 +53,7 @@ style = "Tag"
+ no_includes = true
+ cpp_compat = true
+ trailer = """
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__sefar__)
+ #define si_pid _sifields.__si_common.si_pid
+ #define si_uid _sifields.__si_common.si_uid
+ #define si_value _sifields.__si_common.si_value
+diff --git a/src/header/signal/linux.rs b/src/header/signal/linux.rs
+index 9b98a7c..bd71f96 100644
+--- a/src/header/signal/linux.rs
++++ b/src/header/signal/linux.rs
+@@ -4,7 +4,7 @@ use core::arch::global_asm;
+ 
+ // Needs to be defined in assembly because it can't have a function prologue
+ // rax is register, 15 is RT_SIGRETURN
+-#[cfg(target_arch = "x86_64")]
++#[cfg(all(target_arch = "x86_64", not(target_os = "sefar")))]
+ global_asm!(
+     "
+     .global __restore_rt
+@@ -13,6 +13,17 @@ global_asm!(
+         syscall
+ "
+ );
++// Keep the signal trampoline in sync with the native C ABI.
++#[cfg(all(target_arch = "x86_64", target_os = "sefar"))]
++global_asm!(
++    "
++    .global __restore_rt
++    __restore_rt:
++        mov rax, {number}
++        syscall
++",
++    number = const sc::nr::RT_SIGRETURN,
++);
+ // x8 is register, 139 is RT_SIGRETURN
+ #[cfg(target_arch = "aarch64")]
+ global_asm!(
+diff --git a/src/header/signal/mod.rs b/src/header/signal/mod.rs
+index 0bd19d3..ad62b58 100644
+--- a/src/header/signal/mod.rs
++++ b/src/header/signal/mod.rs
+@@ -6,7 +6,7 @@ use core::{mem, ptr};
+ 
+ use cbitset::BitSet;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ use crate::platform::types::c_short;
+ #[cfg(target_os = "redox")]
+ use crate::platform::types::pthread_attr_t;
+@@ -28,7 +28,7 @@ use super::{
+     stdio::{fprintf, stderr},
+ };
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 
+@@ -110,7 +110,7 @@ pub struct sigaltstack {
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/signal.h.html>.
+ #[repr(C)]
+ #[derive(Clone)]
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "sefar")))]
+ pub struct sigevent {
+     /// Signal value.
+     pub sigev_value: sigval,
+@@ -131,7 +131,7 @@ pub struct sigevent {
+ /// See <https://docs.rs/libc/0.2.186/src/libc/unix/linux_like/mod.rs.html#300-322>.
+ #[repr(C)]
+ #[derive(Clone)]
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub struct sigevent {
+     /// Signal value.
+     pub sigev_value: sigval,
+@@ -150,7 +150,7 @@ pub struct sigevent {
+ 
+ #[repr(C)]
+ #[derive(Clone, Copy)]
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "sefar")))]
+ pub struct siginfo {
+     /// Signal number.
+     pub si_signo: c_int,
+@@ -170,7 +170,7 @@ pub struct siginfo {
+     pub si_value: sigval,
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[repr(C)]
+ #[derive(Clone, Copy)]
+ pub struct siginfo {
+@@ -188,7 +188,7 @@ pub struct siginfo {
+     pub _sifields: siginfo_sifields,
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[repr(C)]
+ #[derive(Clone, Copy)]
+ pub union siginfo_sifields {
+@@ -198,7 +198,7 @@ pub union siginfo_sifields {
+     pub _pad: [c_char; 112],
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[repr(C)]
+ #[derive(Clone, Copy)]
+ pub struct siginfo_common {
+@@ -207,7 +207,7 @@ pub struct siginfo_common {
+     pub si_value: sigval,
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[repr(C)]
+ #[derive(Clone, Copy)]
+ pub struct siginfo_sigfault {
+diff --git a/src/header/stdio/constants.rs b/src/header/stdio/constants.rs
+index 6b5e7f5..8d3ace5 100644
+--- a/src/header/stdio/constants.rs
++++ b/src/header/stdio/constants.rs
+@@ -27,9 +27,9 @@ pub const _IONBF: c_int = 2;
+ /// Rename but don't replace the target if it exists.
+ pub const RENAME_NOREPLACE: c_uint = 0x01;
+ /// Atomically swap two files.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub const RENAME_EXCHANGE: c_uint = 0x02;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub const RENAME_WHITEOUT: c_uint = 0x04;
+ 
+ // /dev/tty + nul
+diff --git a/src/header/stdlib/mod.rs b/src/header/stdlib/mod.rs
+index 08bbc00..ea3f423 100644
+--- a/src/header/stdlib/mod.rs
++++ b/src/header/stdlib/mod.rs
+@@ -2,7 +2,7 @@
+ //!
+ //! See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/stdlib.h.html>.
+ 
+-use core::{convert::TryFrom, intrinsics, iter, mem, ptr, slice};
++use core::{convert::TryFrom, iter, mem, ptr, slice};
+ use rand::{
+     RngExt, SeedableRng,
+     distr::{Alphanumeric, Distribution, Uniform},
+@@ -116,7 +116,7 @@ pub unsafe extern "C" fn a64l(s: *const c_char) -> c_long {
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn abort() -> ! {
+     log::error!("Abort");
+-    intrinsics::abort();
++    unsafe { core::arch::asm!("ud2", options(noreturn)) };
+ }
+ 
+ #[cfg(not(target_pointer_width = "64"))]
+@@ -734,7 +734,7 @@ pub unsafe extern "C" fn memalign(alignment: size_t, size: size_t) -> *mut c_voi
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn mblen(s: *const c_char, n: size_t) -> c_int {
+     let mut wc: wchar_t = 0;
+-    let mut state: mbstate_t = mbstate_t {};
++    let mut state: mbstate_t = mbstate_t::INIT;
+     let result: usize = unsafe { mbrtowc(&raw mut wc, s, n, &raw mut state) };
+ 
+     if result == (-1isize).cast_unsigned() {
+@@ -750,14 +750,14 @@ pub unsafe extern "C" fn mblen(s: *const c_char, n: size_t) -> c_int {
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mbstowcs.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn mbstowcs(pwcs: *mut wchar_t, mut s: *const c_char, n: size_t) -> size_t {
+-    let mut state: mbstate_t = mbstate_t {};
++    let mut state: mbstate_t = mbstate_t::INIT;
+     unsafe { mbsrtowcs(pwcs, &raw mut s, n, &raw mut state) }
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mbtowc.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn mbtowc(pwc: *mut wchar_t, s: *const c_char, n: size_t) -> c_int {
+-    let mut state: mbstate_t = mbstate_t {};
++    let mut state: mbstate_t = mbstate_t::INIT;
+     (unsafe { mbrtowc(pwc, s, n, &raw mut state) }) as c_int
+ }
+ 
+@@ -951,7 +951,7 @@ pub unsafe extern "C" fn posix_memalign(
+ pub unsafe extern "C" fn posix_openpt(flags: c_int) -> c_int {
+     #[cfg(target_os = "redox")]
+     let r = unsafe { open(c"/scheme/pty/ptmx".as_ptr(), flags) };
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "sefar"))]
+     let r = unsafe { open(c"/dev/ptmx".as_ptr(), flags) };
+ 
+     if r < 0 && platform::ERRNO.get() == ENOSPC {
+@@ -1007,7 +1007,7 @@ pub unsafe extern "C" fn ptsname_r(fildes: c_int, name: *mut c_char, namesize: s
+ 
+         if unsafe { ioctl(fildes, TIOCGPTN, ptr::from_mut(&mut pty).cast::<c_void>()) } == 0 {
+             // Linux and Redox use different resource names for PTS's.
+-            #[cfg(target_os = "linux")]
++            #[cfg(any(target_os = "linux", target_os = "sefar"))]
+             let inner_name = format!("/dev/pts/{}", pty);
+             #[cfg(target_os = "redox")]
+             let inner_name = format!("/scheme/pty/{}", pty);
+@@ -1778,14 +1778,14 @@ pub unsafe extern "C" fn valloc(size: size_t) -> *mut c_void {
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wcstombs.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn wcstombs(s: *mut c_char, mut pwcs: *const wchar_t, n: size_t) -> size_t {
+-    let mut state: mbstate_t = mbstate_t {};
++    let mut state: mbstate_t = mbstate_t::INIT;
+     unsafe { wcsrtombs(s, &raw mut pwcs, n, &raw mut state) }
+ }
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/wctomb.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn wctomb(s: *mut c_char, wc: wchar_t) -> c_int {
+-    let mut state: mbstate_t = mbstate_t {};
++    let mut state: mbstate_t = mbstate_t::INIT;
+     let result: usize = unsafe { wcrtomb(s, wc, &raw mut state) };
+ 
+     if result == (-1isize).cast_unsigned() {
+diff --git a/src/header/sys_epoll/mod.rs b/src/header/sys_epoll/mod.rs
+index 203c2b3..fd12549 100644
+--- a/src/header/sys_epoll/mod.rs
++++ b/src/header/sys_epoll/mod.rs
+@@ -14,7 +14,7 @@ use crate::{
+ };
+ 
+ /// Set the close-on-exec (`FD_CLOEXEC`) flag on the new file descriptor.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub const EPOLL_CLOEXEC: c_int = 0x8_0000;
+ 
+ /// Set the close-on-exec (`FD_CLOEXEC`) flag on the new file descriptor.
+diff --git a/src/header/sys_ioctl/mod.rs b/src/header/sys_ioctl/mod.rs
+index 7f53d5f..2eaeafe 100644
+--- a/src/header/sys_ioctl/mod.rs
++++ b/src/header/sys_ioctl/mod.rs
+@@ -31,7 +31,7 @@ pub struct sgttyb {
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn ioctl(fd: c_int, request: c_ulong, out: *mut c_void) -> c_int {
+     // TODO: Somehow support varargs to syscall??
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "sefar"))]
+     unsafe {
+         crate::platform::Sys::ioctl(fd, request, out).or_minus_one_errno()
+     }
+@@ -39,10 +39,10 @@ pub unsafe extern "C" fn ioctl(fd: c_int, request: c_ulong, out: *mut c_void) ->
+     unsafe { self::redox::ioctl_inner(fd, request, out) }.or_minus_one_errno()
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub use self::linux::*;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub mod linux;
+ 
+ #[cfg(target_os = "redox")]
+diff --git a/src/header/sys_mman/mod.rs b/src/header/sys_mman/mod.rs
+index e48d084..4c4574b 100644
+--- a/src/header/sys_mman/mod.rs
++++ b/src/header/sys_mman/mod.rs
+@@ -14,7 +14,7 @@ use crate::{
+ 
+ pub use self::sys::*;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 
+@@ -175,7 +175,7 @@ pub unsafe extern "C" fn munmap(addr: *mut c_void, len: size_t) -> c_int {
+         .or_minus_one_errno()
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ static SHM_PATH: &[u8] = b"/dev/shm/";
+ 
+ #[cfg(target_os = "redox")]
+diff --git a/src/header/sys_stat/mod.rs b/src/header/sys_stat/mod.rs
+index ee3cfd4..6b0a54a 100644
+--- a/src/header/sys_stat/mod.rs
++++ b/src/header/sys_stat/mod.rs
+@@ -85,12 +85,12 @@ pub struct stat {
+     /// File serial number.
+     pub st_ino: ino_t,
+     /// Mode of file.
+-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++    #[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+     pub st_mode: mode_t,
+     /// Number of hard links to the file.
+     pub st_nlink: nlink_t,
+     /// Mode of file.
+-    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
++    #[cfg(not(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64")))]
+     pub st_mode: mode_t,
+     /// User ID of file.
+     pub st_uid: uid_t,
+@@ -98,7 +98,7 @@ pub struct stat {
+     pub st_gid: gid_t,
+     /// Device ID (if file is character or block special).
+     pub st_rdev: dev_t,
+-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++    #[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+     pub _pad: dev_t,
+     /// For regular files, the file size in bytes.
+     /// For symbolic links, the length in bytes of the pathname contained
+@@ -122,9 +122,9 @@ pub struct stat {
+     // Compared to glibc, our struct is for some reason 24 bytes too small.
+     // Accessing atime works, so clearly the struct isn't incorrect...
+     // This works.
+-    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
++    #[cfg(not(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64")))]
+     pub _pad: [c_char; 24],
+-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++    #[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+     pub _pad2: [u32; 2],
+ }
+ 
+diff --git a/src/header/sys_syscall/mod.rs b/src/header/sys_syscall/mod.rs
+index e0b811b..5f630fc 100644
+--- a/src/header/sys_syscall/mod.rs
++++ b/src/header/sys_syscall/mod.rs
+@@ -3,7 +3,7 @@
+ //! Non-POSIX, see <https://www.man7.org/linux/man-pages/man2/syscall.2.html>.
+ 
+ // copied from sc crate
+-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++#[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+ pub mod aarch64;
+-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++#[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "x86_64"))]
+ pub mod x86_64;
+diff --git a/src/header/sys_syslog/mod.rs b/src/header/sys_syslog/mod.rs
+index daed58f..45a4d40 100644
+--- a/src/header/sys_syslog/mod.rs
++++ b/src/header/sys_syslog/mod.rs
+@@ -8,7 +8,7 @@
+ #[path = "redox.rs"]
+ pub mod sys;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 
+diff --git a/src/header/termios/mod.rs b/src/header/termios/mod.rs
+index 5b2b324..9b8a79c 100644
+--- a/src/header/termios/mod.rs
++++ b/src/header/termios/mod.rs
+@@ -17,7 +17,7 @@ pub use self::sys::*;
+ pub mod constants;
+ pub use constants::*;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 
+@@ -56,7 +56,7 @@ pub const TCSADRAIN: c_int = 1;
+ pub const TCSAFLUSH: c_int = 2;
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/termios.h.html>.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[repr(C)]
+ #[derive(Default, Clone)]
+ pub struct termios {
+@@ -165,7 +165,7 @@ pub unsafe extern "C" fn tcgetsid(fildes: c_int) -> pid_t {
+ /// Infallible. Always returns a value.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn cfgetispeed(termios_p: *const termios) -> speed_t {
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "sefar"))]
+     {
+         unsafe { (*termios_p).__c_ispeed }
+     }
+@@ -189,7 +189,7 @@ pub unsafe extern "C" fn cfgetispeed(termios_p: *const termios) -> speed_t {
+ /// Infallible. Always returns a value.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn cfgetospeed(termios_p: *const termios) -> speed_t {
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "sefar"))]
+     {
+         unsafe { (*termios_p).__c_ospeed }
+     }
+@@ -213,7 +213,7 @@ pub unsafe extern "C" fn cfgetospeed(termios_p: *const termios) -> speed_t {
+ pub unsafe extern "C" fn cfsetispeed(termios_p: *mut termios, speed: speed_t) -> c_int {
+     match speed as usize {
+         // TODO redox impl
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "sefar"))]
+         B0..=B38400 | B57600..=B4000000 => {
+             unsafe { (*termios_p).__c_ispeed = speed };
+             0
+@@ -238,7 +238,7 @@ pub unsafe extern "C" fn cfsetispeed(termios_p: *mut termios, speed: speed_t) ->
+ pub unsafe extern "C" fn cfsetospeed(termios_p: *mut termios, speed: speed_t) -> c_int {
+     match speed as usize {
+         // TODO redox impl
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "sefar"))]
+         B0..=B38400 | B57600..=B4000000 => {
+             unsafe { (*termios_p).__c_ospeed = speed };
+             0
+diff --git a/src/header/time/constants.rs b/src/header/time/constants.rs
+index b44b411..47b7660 100644
+--- a/src/header/time/constants.rs
++++ b/src/header/time/constants.rs
+@@ -1,6 +1,6 @@
+ use crate::platform::types::{c_char, c_int, c_long, clockid_t};
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "linux.rs"]
+ pub mod sys;
+ 
+diff --git a/src/header/unistd/mod.rs b/src/header/unistd/mod.rs
+index 6ac9123..78a2689 100644
+--- a/src/header/unistd/mod.rs
++++ b/src/header/unistd/mod.rs
+@@ -58,7 +58,7 @@ mod getopt;
+ mod getpass;
+ pub mod path;
+ mod pathconf;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub mod syscall;
+ mod sysconf;
+ 
+@@ -1347,9 +1347,9 @@ pub extern "C" fn ttyname_r(fildes: c_int, name: *mut c_char, namesize: size_t)
+ #[unsafe(no_mangle)]
+ pub extern "C" fn ualarm(usecs: useconds_t, interval: useconds_t) -> useconds_t {
+     // TODO setitimer is unimplemented on Redox and obsolete
+-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
++    #[cfg(all(any(target_os = "linux", target_os = "sefar"), target_pointer_width = "64"))]
+     let (val_usec, int_usec) = (suseconds_t::from(usecs), suseconds_t::from(interval));
+-    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
++    #[cfg(not(all(any(target_os = "linux", target_os = "sefar"), target_pointer_width = "64")))]
+     let (val_usec, int_usec) = (
+         suseconds_t::try_from(usecs).unwrap_or(suseconds_t::MAX),
+         suseconds_t::try_from(interval).unwrap_or(suseconds_t::MAX),
+diff --git a/src/header/unistd/sysconf.rs b/src/header/unistd/sysconf.rs
+index 50a40fe..b089f76 100644
+--- a/src/header/unistd/sysconf.rs
++++ b/src/header/unistd/sysconf.rs
+@@ -6,7 +6,7 @@
+ #[path = "sysconf/redox.rs"]
+ mod sys;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[path = "sysconf/linux.rs"]
+ mod sys;
+ 
+diff --git a/src/header/wchar/cbindgen.toml b/src/header/wchar/cbindgen.toml
+index 9bde4dc..8c4f3c8 100644
+--- a/src/header/wchar/cbindgen.toml
++++ b/src/header/wchar/cbindgen.toml
+@@ -40,6 +40,13 @@ after_includes = """
+ 
+ #define WEOF (0xffffffffu)
+ """
++
++trailer = """
++// Defined in src/c/wchar.c (Sefar OS; libc++ needs them).
++float wcstof(const wchar_t *nptr, wchar_t **endptr);
++long double wcstold(const wchar_t *nptr, wchar_t **endptr);
++"""
++
+ include_guard = "_RELIBC_WCHAR_H"
+ language = "C"
+ style = "Type"
+diff --git a/src/header/wchar/mod.rs b/src/header/wchar/mod.rs
+index 1f9201c..4acda4e 100644
+--- a/src/header/wchar/mod.rs
++++ b/src/header/wchar/mod.rs
+@@ -41,7 +41,16 @@ pub use utf8::get_char_encoded_length;
+ /// multi-byte) characters and wide characters.
+ #[repr(C)]
+ #[derive(Clone, Copy)]
+-pub struct mbstate_t;
++pub struct mbstate_t {
++    // Sefar OS: 8 bytes, as in glibc and musl. An empty struct has no
++    // size in C but one byte in C++, and C++ cannot write `= {0}` for it.
++    // relibc keeps no state in it (UTF-8 only).
++    __opaque: [u32; 2],
++}
++
++impl mbstate_t {
++    pub const INIT: Self = Self { __opaque: [0; 2] };
++}
+ 
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/btowc.html>.
+ #[unsafe(no_mangle)]
+@@ -53,7 +62,7 @@ pub unsafe extern "C" fn btowc(c: c_int) -> wint_t {
+ 
+     let uc = c as u8;
+     let c = uc as c_char;
+-    let mut ps: mbstate_t = mbstate_t;
++    let mut ps: mbstate_t = mbstate_t::INIT;
+     let mut wc: wchar_t = 0;
+     let saved_errno = platform::ERRNO.get();
+     let status = unsafe { mbrtowc(&raw mut wc, ptr::from_ref::<c_char>(&c), 1, &raw mut ps) };
+@@ -148,7 +157,7 @@ pub unsafe extern "C" fn fgetws(ws: *mut wchar_t, n: c_int, stream: *mut FILE) -
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn fputwc(wc: wchar_t, stream: *mut FILE) -> wint_t {
+     //Convert wchar_t to multibytes first
+-    static mut INTERNAL: mbstate_t = mbstate_t;
++    static mut INTERNAL: mbstate_t = mbstate_t::INIT;
+     let mut bytes: [c_char; MB_CUR_MAX as usize] = [0; MB_CUR_MAX as usize];
+ 
+     let amount = unsafe { wcrtomb(bytes.as_mut_ptr(), wc, &raw mut INTERNAL) };
+@@ -214,7 +223,7 @@ pub unsafe extern "C" fn mbsinit(ps: *const mbstate_t) -> c_int {
+ /// See <https://pubs.opengroup.org/onlinepubs/9799919799/functions/mbrlen.html>.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn mbrlen(s: *const c_char, n: size_t, ps: *mut mbstate_t) -> size_t {
+-    static mut INTERNAL: mbstate_t = mbstate_t;
++    static mut INTERNAL: mbstate_t = mbstate_t::INIT;
+     let ps = if ps.is_null() { &raw mut INTERNAL } else { ps };
+     unsafe { mbrtowc(ptr::null_mut(), s, n, ps) }
+ }
+@@ -230,7 +239,7 @@ pub unsafe extern "C" fn mbrtowc(
+     n: size_t,
+     ps: *mut mbstate_t,
+ ) -> size_t {
+-    static mut INTERNAL: mbstate_t = mbstate_t;
++    static mut INTERNAL: mbstate_t = mbstate_t::INIT;
+ 
+     let ps = if ps.is_null() { &raw mut INTERNAL } else { ps };
+     if s.is_null() {
+@@ -252,7 +261,7 @@ pub unsafe extern "C" fn mbsnrtowcs(
+     dst_len: size_t,
+     ps: *mut mbstate_t,
+ ) -> size_t {
+-    static mut INTERNAL: mbstate_t = mbstate_t;
++    static mut INTERNAL: mbstate_t = mbstate_t::INIT;
+ 
+     let ps = if ps.is_null() { &raw mut INTERNAL } else { ps };
+ 
+@@ -357,7 +366,7 @@ pub unsafe extern "C" fn ungetwc(wc: wint_t, stream: &mut FILE) -> wint_t {
+     if wc == WEOF {
+         return wc;
+     }
+-    static mut INTERNAL: mbstate_t = mbstate_t;
++    static mut INTERNAL: mbstate_t = mbstate_t::INIT;
+     let mut bytes: [c_char; MB_CUR_MAX as usize] = [0; MB_CUR_MAX as usize];
+ 
+     let amount = unsafe { wcrtomb(bytes.as_mut_ptr(), wc as wchar_t, &raw mut INTERNAL) };
+@@ -492,7 +501,7 @@ pub unsafe extern "C" fn wcsrtombs(
+     n: size_t,
+     mut st: *mut mbstate_t,
+ ) -> size_t {
+-    let mut mbs = mbstate_t {};
++    let mut mbs = mbstate_t::INIT;
+     if st.is_null() {
+         st = &raw mut mbs;
+     }
+@@ -675,7 +684,7 @@ pub unsafe extern "C" fn wcsnrtombs(
+     let mut written = 0;
+     let mut read = 0;
+     let mut buf: [c_char; MB_LEN_MAX as usize] = [0; MB_LEN_MAX as usize];
+-    let mut mbs = mbstate_t {};
++    let mut mbs = mbstate_t::INIT;
+ 
+     if ps.is_null() {
+         ps = &raw mut mbs;
+diff --git a/src/io/error.rs b/src/io/error.rs
+index 203f628..96c66fb 100644
+--- a/src/io/error.rs
++++ b/src/io/error.rs
+@@ -132,7 +132,7 @@ impl Error {
+     /// On Linux:
+     ///
+     /// ```
+-    /// # if cfg!(target_os = "linux") {
++    /// # if cfg!(any(target_os = "linux", target_os = "sefar")) {
+     /// use std::io;
+     ///
+     /// let error = io::Error::from_raw_os_error(22);
+diff --git a/src/ld_so/mod.rs b/src/ld_so/mod.rs
+index 7e19414..a6ae44c 100644
+--- a/src/ld_so/mod.rs
++++ b/src/ld_so/mod.rs
+@@ -129,14 +129,14 @@ fn static_init(
+     }
+ }
+ 
+-#[cfg(any(target_os = "linux", target_os = "redox"))]
++#[cfg(any(any(target_os = "linux", target_os = "sefar"), target_os = "redox"))]
+ pub unsafe fn init(
+     sp: &'static Stack,
+     #[cfg(target_os = "redox")] thr_fd: redox_rt::proc::FdGuardUpper,
+ ) {
+     let tp: usize;
+ 
+-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++    #[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "x86_64"))]
+     {
+         const ARCH_GET_FS: usize = 0x1003;
+         let mut val = 0usize;
+diff --git a/src/ld_so/tcb.rs b/src/ld_so/tcb.rs
+index c1a212a..4cd4420 100644
+--- a/src/ld_so/tcb.rs
++++ b/src/ld_so/tcb.rs
+@@ -38,7 +38,7 @@ impl Master {
+     }
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub type OsSpecific = ();
+ 
+ #[cfg(target_os = "redox")]
+@@ -340,7 +340,7 @@ impl Tcb {
+     ///
+     /// For x86_64, the ABI page is not used.
+     #[expect(clippy::type_complexity)]
+-    #[cfg(any(target_os = "linux", target_os = "redox"))]
++    #[cfg(any(any(target_os = "linux", target_os = "sefar"), target_os = "redox"))]
+     unsafe fn os_new(
+         size: usize,
+     ) -> Result<(&'static mut [u8], &'static mut [u8], &'static mut [u8]), DlError> {
+@@ -352,7 +352,7 @@ impl Tcb {
+     }
+ 
+     /// OS and architecture specific code to activate TLS - Linux x86_64
+-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++    #[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "x86_64"))]
+     unsafe fn os_arch_activate(_os: &(), tls_end: usize, _tls_len: usize) {
+         const ARCH_SET_FS: usize = 0x1002;
+         unsafe {
+@@ -360,7 +360,7 @@ impl Tcb {
+         }
+     }
+ 
+-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++    #[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+     unsafe fn os_arch_activate(_os: &(), tls_end: usize, tls_len: usize) {
+         // Uses ABI page
+         let abi_ptr = tls_end - tls_len - 16;
+diff --git a/src/lib.rs b/src/lib.rs
+index 4d9415a..f1dc4dc 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -31,7 +31,7 @@ extern crate memchr;
+ extern crate posix_regex;
+ extern crate rand;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ #[macro_use]
+ extern crate sc;
+ 
+diff --git a/src/panic.rs b/src/panic.rs
+index d376cde..4940796 100644
+--- a/src/panic.rs
++++ b/src/panic.rs
+@@ -7,7 +7,7 @@ pub extern "C" fn relibc_panic(pi: &::core::panic::PanicInfo) -> ! {
+     let mut w = PanicWriter::new();
+     let _ = w.write_fmt(format_args!("RELIBC PANIC: {}\n", pi));
+ 
+-    core::intrinsics::abort();
++    unsafe { core::arch::asm!("ud2", options(noreturn)) };
+ }
+ 
+ struct PanicWriter;
+diff --git a/src/platform/mod.rs b/src/platform/mod.rs
+index 386b971..f4fb73e 100644
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -20,6 +20,10 @@ mod pal;
+ 
+ pub use self::sys::Sys;
+ 
++#[cfg(target_os = "sefar")]
++#[path = "sefar/mod.rs"]
++pub(crate) mod sys;
++
+ #[cfg(target_os = "linux")]
+ #[path = "linux/mod.rs"]
+ pub(crate) mod sys;
+@@ -31,7 +35,7 @@ pub(crate) mod sys;
+ pub use self::rlb::{Line, RawLineBuffer};
+ pub mod rlb;
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub mod auxv_defs;
+ 
+ #[cfg(target_os = "redox")]
+diff --git a/src/platform/linux/mod.rs b/src/platform/sefar/mod.rs
+similarity index 96%
+copy from src/platform/linux/mod.rs
+copy to src/platform/sefar/mod.rs
+index 754a669..539ad26 100644
+--- a/src/platform/linux/mod.rs
++++ b/src/platform/sefar/mod.rs
+@@ -27,9 +27,13 @@ use crate::{
+ use core::{mem, num::NonZeroU64, ptr};
+ use sc::nr::{CLONE, EXIT};
+ 
++// Native Sefar epoll wire format.
+ mod epoll;
++#[path = "../linux/ptrace.rs"]
+ mod ptrace;
++#[path = "../linux/signal.rs"]
+ mod signal;
++#[path = "../linux/socket.rs"]
+ mod socket;
+ 
+ const CLONE_VM: usize = 0x0100;
+@@ -40,7 +44,7 @@ const CLONE_THREAD: usize = 0x00010000;
+ 
+ #[repr(C)]
+ #[derive(Default)]
+-struct linux_statfs {
++struct sefar_statfs {
+     f_type: c_long,       /* type of file system (see below) */
+     f_bsize: c_long,      /* optimal transfer block size */
+     f_blocks: fsblkcnt_t, /* total data blocks in file system */
+@@ -66,7 +70,7 @@ pub fn e_raw(sys: usize) -> Result<usize> {
+     }
+ }
+ 
+-/// Linux syscall implementation of [`Pal`].
++/// Sefar x86-64 implementation of [`Pal`].
+ pub struct Sys;
+ 
+ impl Sys {
+@@ -162,13 +166,15 @@ impl Pal for Sys {
+ 
+     fn exit(status: c_int) -> ! {
+         unsafe {
+-            syscall!(EXIT, status);
++            syscall!(EXIT_GROUP, status);
+         }
+         unreachable!();
+     }
+     unsafe fn exit_thread(_stack_base: *mut (), _stack_size: usize) -> ! {
+-        // TODO
+-        Self::exit(0)
++        unsafe {
++            syscall!(EXIT, 0);
++        }
++        loop {}
+     }
+ 
+     fn fchdir(fildes: c_int) -> Result<()> {
+@@ -218,7 +224,7 @@ impl Pal for Sys {
+     fn fstatvfs(fildes: c_int, mut buf: Out<statvfs>) -> Result<()> {
+         let buf = buf.as_mut_ptr();
+ 
+-        let mut kbuf = linux_statfs::default();
++        let mut kbuf = sefar_statfs::default();
+         let kbuf_ptr = &raw mut kbuf;
+         e_raw(unsafe { syscall!(FSTATFS, fildes, kbuf_ptr) })?;
+ 
+@@ -930,11 +936,9 @@ impl Pal for Sys {
+     }
+ 
+     fn verify() -> bool {
+-        // GETPID on Linux is 39, which does not exist on Redox
+         e_raw(unsafe { sc::syscall5(sc::nr::GETPID, !0, !0, !0, !0, !0) }).is_ok()
+     }
+ 
+-    #[expect(unused_variables, reason = "function not yet implemented")]
+     unsafe fn spawn(
+         program: CStr,
+         fac: Option<&crate::header::spawn::posix_spawn_file_actions_t>,
+@@ -942,6 +946,21 @@ impl Pal for Sys {
+         argv: crate::iter::NulTerminated<*mut c_char>,
+         envp: Option<crate::iter::NulTerminated<*mut c_char>>,
+     ) -> Result<pid_t> {
+-        Err(Errno(ENOSYS))
++        // SPAWN inherits standard descriptors and constructs the default
++        // environment. Never silently discard attributes or a custom env.
++        if fac.is_some() || fat.is_some() || envp.is_some() {
++            return Err(Errno(ENOSYS));
++        }
++        let mut args = alloc::vec::Vec::new();
++        for &arg in argv {
++            let bytes = unsafe { CStr::from_ptr(arg) }.to_bytes_with_nul();
++            if bytes.len() > 4096 - args.len() {
++                return Err(Errno(crate::header::errno::E2BIG));
++            }
++            args.extend_from_slice(bytes);
++        }
++        e_raw(unsafe {
++            syscall!(SPAWN, program.as_ptr(), program.len(), args.as_ptr(), args.len(), !0usize, !0usize)
++        }).map(|pid| pid as pid_t)
+     }
+ }
+diff --git a/src/platform/types.rs b/src/platform/types.rs
+index 699c1e0..4a22f9d 100644
+--- a/src/platform/types.rs
++++ b/src/platform/types.rs
+@@ -81,10 +81,10 @@ pub type regoff_t = size_t;
+ /// The `off_t` type provided in [`sys/types.h`](crate::header::sys_types).
+ pub type off_t = c_longlong;
+ /// The `mode_t` type provided in [`sys/types.h`](crate::header::sys_types).
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub type mode_t = c_uint;
+ /// The `mode_t` type provided in [`sys/types.h`](crate::header::sys_types).
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "sefar")))]
+ pub type mode_t = c_int;
+ /// The `time_t` type provided in [`sys/types.h`](crate::header::sys_types).
+ pub type time_t = c_longlong;
+@@ -103,16 +103,16 @@ pub type ino_t = c_ulonglong;
+ /// The `reclen_t` type provided in [`sys/types.h`](crate::header::sys_types).
+ pub type reclen_t = c_ushort;
+ /// The `nlink_t` type provided in [`sys/types.h`](crate::header::sys_types).
+-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++#[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+ pub type nlink_t = c_uint;
+ /// The `nlink_t` type provided in [`sys/types.h`](crate::header::sys_types).
+-#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
++#[cfg(not(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64")))]
+ pub type nlink_t = c_ulong;
+ /// The `blksize_t` type provided in [`sys/types.h`](crate::header::sys_types).
+-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++#[cfg(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64"))]
+ pub type blksize_t = c_int;
+ /// The `blksize_t` type provided in [`sys/types.h`](crate::header::sys_types).
+-#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
++#[cfg(not(all(any(target_os = "linux", target_os = "sefar"), target_arch = "aarch64")))]
+ pub type blksize_t = c_long;
+ /// The `blkcnt_t` type provided in [`sys/types.h`](crate::header::sys_types).
+ pub type blkcnt_t = c_longlong;
+@@ -128,12 +128,12 @@ pub type fsfilcnt_t = c_ulong;
+ #[deprecated]
+ pub type useconds_t = c_uint;
+ /// The `suseconds_t` type provided in [`sys/types.h`](crate::header::sys_types).
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "sefar"))]
+ pub type suseconds_t = c_long;
+ // TODO: Should we break this to c_long as well? This also breaks timeval as well
+ //       but it will be consistent with timespec.tv_nsec (note that syscall already uses c_int)
+ /// The `suseconds_t` type provided in [`sys/types.h`](crate::header::sys_types).
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "sefar")))]
+ pub type suseconds_t = c_int;
+ 
+ /// The `clock_t` type provided in [`sys/types.h`](crate::header::sys_types).
+diff --git a/src/pthread/mod.rs b/src/pthread/mod.rs
+index 1a5ee23..f78dbbf 100644
+--- a/src/pthread/mod.rs
++++ b/src/pthread/mod.rs
+@@ -30,7 +30,7 @@ pub unsafe fn init() {
+     //TODO: what is the best way to get these values?
+     #[cfg(target_os = "redox")]
+     let (stack_base, stack_size) = ((STACK_TOP - STACK_SIZE) as *mut c_void, STACK_SIZE);
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "sefar"))]
+     let (stack_base, stack_size) = (ptr::null_mut(), 0);
+ 
+     let thread = Pthread {
+@@ -93,7 +93,7 @@ pub struct Pthread {
+ pub struct OsTid {
+     #[cfg(target_os = "redox")]
+     pub thread_fd: usize,
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "sefar"))]
+     pub thread_id: usize,
+ }
+ 
+diff --git a/src/start.rs b/src/start.rs
+index 1164b78..240bee5 100644
+--- a/src/start.rs
++++ b/src/start.rs
+@@ -1,7 +1,7 @@
+ //! Startup code.
+ 
+ use alloc::{boxed::Box, vec::Vec};
+-use core::{intrinsics, marker::PhantomData, ptr};
++use core::{marker::PhantomData, ptr};
+ 
+ use crate::{
+     c_str::CStr,
+@@ -106,7 +106,7 @@ fn copy_string_array(array_with_nul: &[Option<CStr>]) -> Vec<*mut c_char> {
+ #[unsafe(no_mangle)]
+ pub unsafe fn relibc_verify_host() {
+     if !Sys::verify() {
+-        intrinsics::abort();
++        unsafe { core::arch::asm!("ud2", options(noreturn)) };
+     }
+ }
+ #[unsafe(link_section = ".init_array")]
+diff --git a/src/sync/mod.rs b/src/sync/mod.rs
+index 630922b..19e4653 100644
+--- a/src/sync/mod.rs
++++ b/src/sync/mod.rs
+@@ -73,7 +73,7 @@ impl FutexAtomicTy for AtomicU32 {
+         #[cfg(target_os = "redox")]
+         return AtomicU32::as_ptr(self);
+ 
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "sefar"))]
+         return AtomicU32::as_mut_ptr(self);
+ 
+         */
+@@ -91,7 +91,7 @@ impl FutexAtomicTy for AtomicI32 {
+         /*#[cfg(target_os = "redox")]
+         return AtomicI32::as_ptr(self);
+ 
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "sefar"))]
+         return AtomicI32::as_mut_ptr(self);*/
+ 
+         ptr::from_ref::<AtomicI32>(self) as *mut i32

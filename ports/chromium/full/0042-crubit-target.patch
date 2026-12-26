@@ -1,0 +1,16 @@
+--- a/build/rust/gni_impl/cpp_api_from_rust_wrapper.py
++++ b/build/rust/gni_impl/cpp_api_from_rust_wrapper.py
+@@ -45,6 +45,13 @@
+     crubit_extra_args += [f'--extern={x}' for x in known.extern if '=' in x]
+ 
+     crubit_args = [*args.args, *crubit_extra_args]
++    # Crubit loads the target independently of rustc's response file.
++    triple = 'x86_64-unknown-sefar'
++    if f'--target={triple}' in crubit_args:
++        spec = pathlib.Path(__file__).resolve().parents[2] / 'toolchain' / 'sefar'
++        crubit_args[crubit_args.index(f'--target={triple}')] = (
++            f'--target={spec / (triple + ".json")}'
++        )
+ 
+     r = subprocess.run(
+         [args.cpp_api_from_rust_exe_path, *crubit_args],

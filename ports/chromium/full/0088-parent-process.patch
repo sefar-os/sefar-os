@@ -1,0 +1,36 @@
+--- a/base/process/process_handle_posix.cc
++++ b/base/process/process_handle_posix.cc
+@@ -6,7 +6,33 @@
+ 
+ #include <unistd.h>
+ 
++#if BUILDFLAG(IS_SEFAR)
++#include "base/files/file_util.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#endif
++
+ namespace base {
++
++#if BUILDFLAG(IS_SEFAR)
++ProcessId GetParentProcessId(ProcessHandle process) {
++  if (process == getpid())
++    return getppid();
++  std::string stat;
++  if (process <= 0 || !ReadFileToStringNonBlocking(
++          FilePath("/proc").Append(NumberToString(process)).Append("stat"), &stat))
++    return -1;
++  const auto end = stat.rfind(')');
++  if (end == std::string::npos)
++    return -1;
++  auto fields = SplitStringPiece(std::string_view(stat).substr(end + 1), " ",
++                                 TRIM_WHITESPACE, SPLIT_WANT_NONEMPTY);
++  ProcessId parent;
++  if (fields.size() < 2 || !StringToInt(fields[1], &parent))
++    return -1;
++  return parent;
++}
++#endif
+ 
+ ProcessId GetCurrentProcId() {
+   return getpid();

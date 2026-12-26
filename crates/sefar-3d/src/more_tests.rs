@@ -1,0 +1,693 @@
+// Copyright (c) 2026 NET SERVICE OGX. Created by MIMMI MOHAMMED ELDJILALI.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Lines, points, stencils, moved depths and colours that are given.
+use super::{shared::StandIn, tests::*, *};
+use std::{vec, vec::Vec};
+
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const SQUARE: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
+/// The same, and turned around.
+const TURNED: [[f32; 2]; 4] = [[1.0, -1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+
+fn corner([x, y]: [f32; 2], z: f32, c: [f32; 4]) -> [f32; 8] {
+    [x, y, z, 1.0, c[0], c[1], c[2], c[3]]
+}
+/// Pixels to what is seen, in a picture of 64 by 64.
+fn seen(v: f32) -> f32 {
+    v / 32.0 - 1.0
+}
+fn code(name: &str) -> Vec<u32> {
+    words(match name {
+        "flat" => include_bytes!("../shaders/flat.vert.O.spv"),
+        "smooth" => include_bytes!("../shaders/smooth.frag.O.spv"),
+        "holes" => include_bytes!("../shaders/holes.frag.O.spv"),
+        "depth" => include_bytes!("../shaders/depth.frag.O.spv"),
+        _ => panic!("{name}"),
+    })
+}
+
+struct Sheet {
+    wide: u32,
+    high: u32,
+    color: Vec<u32>,
+    depth: Vec<f32>,
+    stencil: Vec<u8>,
+}
+impl Sheet {
+    fn new(wide: u32, high: u32) -> Self {
+        let n = (wide * high) as usize;
+        Self {
+            wide,
+            high,
+            color: vec![0; n],
+            depth: vec![1.0; n],
+            stencil: vec![0; n],
+        }
+    }
+    fn draw(&mut self, p: &Pipeline, topology: Topology, v: &[[f32; 8]], live: Live) -> Drawn {
+        let vertices = bytes(v.as_flattened());
+        let draw = Draw {
+            topology,
+            vertices: &vertices,
+            indices: Indices::None { first: 0 },
+            count: v.len() as u32,
+            uniforms: &[],
+            textures: &[],
+            viewport: (0, 0, self.wide, self.high),
+            scissor: None,
+            live,
+        };
+        let mut to = Target {
+            width: self.wide,
+            height: self.high,
+            pitch: self.wide,
+            color: &mut self.color,
+            depth: None,
+            stencil: None,
+        };
+        // The same as an order, its pictures in shared memory.
+        let mut memory = vec![0; 1 << 17];
+        let mut by = StandIn::default();
+        let (mut color, mut depth) = (to.color.to_vec(), self.depth.clone());
+        let mut stencil = self.stencil.clone();
+        let mut near = shared::Near {
+            memory: &mut memory,
+            run: Box::new(|all, words| {
+                by.run(all, words);
+                Ok(())
+            }),
+            rgba: v.len() % 2 == 1,
+            turned: false,
+            why: Default::default(),
+        };
+        let mut other = Target {
+            color: &mut color,
+            depth: Some(&mut depth),
+            stencil: Some(&mut stencil),
+            ..to
+        };
+        let done = near.draw(p, &draw, &mut other);
+        assert!(done.is_ok(), "{done:?} {}", near.why);
+        drop(near);
+        to.depth = Some(&mut self.depth);
+        to.stencil = Some(&mut self.stencil);
+        let drawn = Reference.draw(p, &draw, &mut to).unwrap();
+        assert!(self.color == color && self.stencil == stencil);
+        assert!(self.depth == depth);
+        drawn
+    }
+    fn at(&self, x: u32, y: u32) -> u32 {
+        self.color[(y * self.wide + x) as usize]
+    }
+}
+fn add() -> State {
+    let all = (Factor::One, Sum::Add, Factor::One);
+    State {
+        blend: Some(Blend {
+            color: all,
+            alpha: all,
+        }),
+        ..State::default()
+    }
+}
+
+/// Numbers that look like chance, below `n`.
+struct Dice(u32);
+impl Dice {
+    fn below(&mut self, n: i64) -> i64 {
+        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+        i64::from((self.0 ^ self.0 >> 15) >> 4) % n
+    }
+}
+
+/// Whether a line leaves the diamond around the middle of a pixel, worked
+/// out from that sentence alone, in 1/256 of a pixel; none where it only
+/// just touches it.
+fn leaves(a: [i64; 2], b: [i64; 2], x: i64, y: i64) -> Option<bool> {
+    let from = |p: [i64; 2]| [p[0] - (x * 256 + 128), p[1] - (y * 256 + 128)];
+    let (a, b) = (from(a), from(b));
+    let far = |p: [i128; 2]| p[0].abs() + p[1].abs();
+    // The nearest is at an end or where one of the two is 0; each as a
+    // fraction of the same length.
+    let way = [b[0] - a[0], b[1] - a[1]];
+    let mut nearest: Vec<(i128, i128)> =
+        vec![(far(a.map(i128::from)), 1), (far(b.map(i128::from)), 1)];
+    for n in 0..2 {
+        let (part, whole) = (-i128::from(a[n]), i128::from(way[n]));
+        if whole != 0 && (0..=whole.abs()).contains(&(part * whole.signum())) {
+            let at = [0, 1]
+                .map(|m| (i128::from(a[m]) * whole + part * i128::from(way[m])) * whole.signum());
+            nearest.push((far(at), whole.abs()));
+        }
+    }
+    let ends_in = far(b.map(i128::from));
+    let touches = nearest.iter().any(|(v, w)| *v == 128 * w) || ends_in == 128;
+    let inside = nearest.iter().any(|(v, w)| *v < 128 * w);
+    match (inside, touches) {
+        (true, _) if ends_in < 128 => Some(false),
+        (true, false) => Some(true),
+        (false, false) => Some(false),
+        // Which sides belong to a diamond is told elsewhere.
+        _ => None,
+    }
+}
+
+#[test]
+fn a_line_draws_the_diamonds_it_leaves() {
+    let p = flat(&code("smooth"), add());
+    let (mut dice, mut drawn, mut open) = (Dice(7), 0, 0);
+    for round in 0..3000 {
+        // Some from middle to middle, some short, some along the lines.
+        let mut end = || {
+            let v = [dice.below(64 * 256), dice.below(64 * 256)];
+            v.map(|v| {
+                if round % 3 == 0 {
+                    v / 256 * 256 + 128
+                } else {
+                    v
+                }
+            })
+        };
+        let (a, mut b) = (end(), end());
+        if round % 5 == 1 {
+            b = [0, 1].map(|n| (a[n] + b[n] % 700 - 350).clamp(0, 64 * 256));
+        }
+        if round % 7 == 2 {
+            b[round % 2] = a[round % 2];
+        }
+        let place = |p: [i64; 2]| corner(p.map(|v| seen(v as f32 / 256.0)), 0.5, [0.2; 4]);
+        let mut to = Sheet::new(64, 64);
+        to.draw(&p, Topology::Lines, &[place(a), place(b)], Live::default());
+        for (n, got) in to.color.iter().enumerate() {
+            let (x, y) = (n as i64 % 64, n as i64 / 64);
+            let Some(want) = leaves(a, b, x, y) else {
+                open += 1;
+                continue;
+            };
+            assert!(*got == 0 || *got == 0x3333_3333, "{a:?} {b:?}: twice");
+            assert_eq!(*got != 0, want, "{a:?} to {b:?}: {x},{y}");
+            drawn += u32::from(want);
+        }
+    }
+    assert!(drawn > 50_000 && open < drawn / 10, "{drawn} {open}");
+}
+
+#[test]
+fn a_strip_draws_no_pixel_twice_and_leaves_no_gap() {
+    let p = flat(&code("smooth"), add());
+    let mut dice = Dice(3);
+    for _ in 0..200 {
+        // Always more to the right than up or down: a steep one that turns
+        // back between two diamonds may leave one of them twice.
+        let mut at = [dice.below(256), dice.below(64 * 256)];
+        let mut all = vec![at];
+        while at[0] < 60 * 256 {
+            let far = 300 + dice.below(2000);
+            at[0] += far;
+            at[1] = (at[1] + dice.below(2 * far) - far).clamp(1, 64 * 256 - 1);
+            all.push(at);
+        }
+        let v: Vec<_> = (all.iter())
+            .map(|p| corner(p.map(|v| seen(v as f32 / 256.0)), 0.5, [0.2; 4]))
+            .collect();
+        let mut to = Sheet::new(64, 64);
+        to.draw(&p, Topology::LineStrip, &v, Live::default());
+        assert!(to.color.iter().all(|v| [0, 0x3333_3333].contains(v)));
+        for x in 1..60 {
+            assert!((0..64).any(|y| to.at(x, y) != 0), "nothing in {x}");
+        }
+    }
+}
+
+#[test]
+fn a_line_carries_numbers_and_depths() {
+    // Twice as far away at its end: the middle of the screen is a third.
+    let p = flat(
+        &code("smooth"),
+        State {
+            depth: Some(Depth {
+                test: Compare::Less,
+                write: true,
+            }),
+            ..State::default()
+        },
+    );
+    let mut to = Sheet::new(64, 8);
+    let v = [
+        [-1.0, 0.05, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        [2.0, 0.1, 1.0, 2.0, 1.0, 0.0, 0.0, 1.0],
+    ];
+    let live = Live {
+        depths: [0.25, 0.75],
+        // Not for lines.
+        offset: Offset {
+            steps: 1e6,
+            slope: 1e3,
+            least: 0.0,
+        },
+        ..Live::default()
+    };
+    let drawn = to.draw(&p, Topology::Lines, &v, live);
+    assert_eq!((drawn.triangles, drawn.pixels), (1, 64));
+    for x in 0..64 {
+        let t = (x as f32 + 0.5) / 64.0;
+        let part = t / (2.0 - t);
+        let red = to.at(x, 4) >> 16 & 255;
+        assert!((red as f32 - part * 255.0).abs() <= 1.0, "{x}: {red}");
+        let depth = to.depth[(4 * 64 + x) as usize];
+        assert!(
+            (depth - (0.25 + t * 0.5 * 0.5)).abs() < 1e-5,
+            "{x}: {depth}"
+        );
+    }
+    // What begins behind the eye is cut there.
+    let mut to = Sheet::new(64, 8);
+    let v = [
+        [-3.0, 0.0, -1.0, -1.0, 0.0, 0.0, 0.0, 1.0],
+        [1.0, 0.1, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+    ];
+    assert!(to.draw(&p, Topology::Lines, &v, Live::default()).pixels > 0);
+    assert!(to.depth.iter().all(|d| (0.0..=1.0).contains(d)));
+}
+
+#[test]
+fn a_point_is_a_square() {
+    let attributes = [0, 1].map(|n| Attribute {
+        location: n,
+        offset: n * 16,
+        format: Format::Float(4),
+    });
+    let [vertex, pixel] = [
+        words(include_bytes!("../shaders/point.vert.O.spv")),
+        words(include_bytes!("../shaders/point.frag.O.spv")),
+    ];
+    let p = Pipeline::new(&vertex, &pixel, 32, &attributes, State::default()).unwrap();
+    let mut dice = Dice(11);
+    for round in 0..400 {
+        // Some reach over an edge, some are wider than there may be.
+        let at = [0, 1].map(|_| dice.below(64 * 256) as f32 / 256.0);
+        let size = match round % 4 {
+            0 => 1.0 + dice.below(8) as f32,
+            1 => dice.below(300) as f32 / 256.0,
+            2 => 1.0 + dice.below(40 * 128) as f32 / 128.0,
+            _ => 200.0 + dice.below(100) as f32,
+        };
+        let mut to = Sheet::new(64, 64);
+        let v = corner(at.map(seen), 0.5, [0.0, 0.0, 1.0, size]);
+        to.draw(&p, Topology::Points, &[v], Live::default());
+        let size = size.clamp(1.0, MOST_POINT);
+        for (x, y) in (0..64).flat_map(|y| (0..64).map(move |x| (x, y))) {
+            let within = [x, y].map(|v| v as f32 + 0.5);
+            let within = [0, 1].map(|n| (within[n] - at[n]) / size + 0.5);
+            let inside = within.iter().all(|v| (0.0..1.0).contains(v));
+            let got = to.at(x, y);
+            assert_eq!(got != 0, inside, "{at:?}, {size}: {x},{y}");
+            if inside {
+                let near = |shift: u32, want: f32| {
+                    ((got >> shift & 255) as f32 - want * 255.0).abs() <= 1.0
+                };
+                assert!(near(16, within[0]) && near(8, within[1]) && got & 255 == 255);
+            }
+        }
+    }
+    // In front of the eye and behind the end nothing is drawn; a middle
+    // beside the picture is.
+    let mut to = Sheet::new(64, 64);
+    for (v, seen) in [
+        ([0.0, 0.0, -0.1, 1.0], false),
+        ([0.0, 0.0, 1.1, 1.0], false),
+        ([0.0, 0.0, 0.5, -1.0], false),
+        ([-1.1, 0.0, 0.5, 1.0], true),
+    ] {
+        let v = [v[0], v[1], v[2], v[3], 0.0, 0.0, 1.0, 16.0];
+        let pixels = to.draw(&p, Topology::Points, &[v], Live::default()).pixels;
+        assert_eq!(pixels > 0, seen, "{v:?}");
+    }
+}
+
+#[test]
+fn stencils_change_as_they_say() {
+    let all = [
+        (Change::Keep, 0, 0),
+        (Change::Zero, 0, 0),
+        (Change::Replace, 0, 0),
+        (Change::Up, 1, 255),
+        (Change::Down, 0, 254),
+        (Change::Invert, 255, 0),
+        (Change::UpAround, 1, 0),
+        (Change::DownAround, 255, 254),
+    ];
+    let tests = [
+        (Compare::Never, [false; 3]),
+        (Compare::Less, [true, false, false]),
+        (Compare::Equal, [false, true, false]),
+        (Compare::LessEqual, [true, true, false]),
+        (Compare::Greater, [false, false, true]),
+        (Compare::NotEqual, [true, false, true]),
+        (Compare::GreaterEqual, [false, true, true]),
+        (Compare::Always, [true; 3]),
+    ];
+    let always = Stencil {
+        test: Compare::Always,
+        fail: Change::Keep,
+        behind: Change::Keep,
+        pass: Change::Keep,
+    };
+    let depth = Some(Depth {
+        test: Compare::Less,
+        write: false,
+    });
+    let draw = |face: [Stencil; 2], marks: Marks, old: u8, z: f32, turned: bool| {
+        let state = State {
+            depth,
+            stencil: Some(face),
+            // In a picture that goes down, against the clock is `TURNED`.
+            front_against_clock: false,
+            ..State::default()
+        };
+        let mut to = Sheet::new(4, 4);
+        to.stencil.fill(old);
+        to.depth.fill(0.5);
+        let square = if turned { TURNED } else { SQUARE };
+        let v = square.map(|p| corner(p, z, RED));
+        let live = Live {
+            marks: [marks; 2],
+            ..Live::default()
+        };
+        let pixels = to
+            .draw(&flat(&code("smooth"), state), Topology::Strip, &v, live)
+            .pixels;
+        assert!(to.stencil.iter().all(|s| *s == to.stencil[0]));
+        assert_eq!(to.at(2, 2) != 0, pixels == 16);
+        (to.stencil[0], pixels == 16)
+    };
+    let whole = |value| Marks {
+        read: 255,
+        write: 255,
+        value,
+    };
+    for (change, low, high) in all {
+        for (old, new) in [(0, low), (255, high)] {
+            let marks = whole(0x5a);
+            let new = match change {
+                Change::Keep => old,
+                Change::Replace => 0x5a,
+                _ => new,
+            };
+            // Each of the three places where one may be.
+            let pass = Stencil {
+                pass: change,
+                ..always
+            };
+            assert_eq!(draw([pass, always], marks, old, 0.2, false), (new, true));
+            let behind = Stencil {
+                behind: change,
+                ..always
+            };
+            assert_eq!(draw([behind, always], marks, old, 0.7, false), (new, false));
+            let fail = Stencil {
+                test: Compare::Never,
+                fail: change,
+                ..always
+            };
+            assert_eq!(draw([fail, always], marks, old, 0.2, false), (new, false));
+            // The other face has its own.
+            assert_eq!(draw([always, pass], marks, old, 0.2, true), (new, true));
+            assert_eq!(draw([pass, always], marks, old, 0.2, true), (old, true));
+            // Only the bits that may.
+            let some = Marks {
+                write: 0x0f,
+                ..marks
+            };
+            let mixed = old & 0xf0 | new & 0x0f;
+            assert_eq!(draw([pass, always], some, old, 0.2, false), (mixed, true));
+        }
+    }
+    for (test, wants) in tests {
+        // The number given is less than, the same as, more than what is there.
+        for (value, want) in [4, 5, 6].into_iter().zip(wants) {
+            let face = Stencil { test, ..always };
+            // Bits that do not count differ.
+            let marks = Marks {
+                read: 7,
+                write: 255,
+                value: value | 0x30,
+            };
+            assert_eq!(
+                draw([face; 2], marks, 5 | 0xc0, 0.2, false).1,
+                want,
+                "{test:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_a_program_leaves_out_marks_nothing() {
+    let count = Stencil {
+        test: Compare::Always,
+        fail: Change::Keep,
+        behind: Change::Down,
+        pass: Change::Up,
+    };
+    for (name, depth) in [("holes", false), ("depth", true)] {
+        let state = State {
+            depth: Some(Depth {
+                test: Compare::Less,
+                write: true,
+            }),
+            stencil: Some([count; 2]),
+            ..State::default()
+        };
+        let mut to = Sheet::new(32, 32);
+        to.stencil.fill(9);
+        let live = Live {
+            marks: [Marks {
+                read: 255,
+                write: 255,
+                value: 0,
+            }; 2],
+            ..Live::default()
+        };
+        let v = [0, 1, 2, 3].map(|n| {
+            let [x, y] = SQUARE[n];
+            // For "depth" the opacity is the depth, from 0.5 to 1.5: what is
+            // past the end is 1, and not less than what is there.
+            let a = if depth { 1.0 + x * 0.5 } else { 1.0 };
+            corner([x, y], 0.5, [x * 0.5 + 0.5, y * 0.5 + 0.5, 1.0, a])
+        });
+        let drawn = to.draw(&flat(&code(name), state), Topology::Strip, &v, live);
+        assert!(drawn.pixels > 0 && drawn.pixels < 1024, "{name}");
+        for (c, s) in to.color.iter().zip(&to.stencil) {
+            let want = match (*c != 0, depth) {
+                (true, _) => 10,
+                (false, true) => 8,
+                (false, false) => 9,
+            };
+            assert_eq!(*s, want, "{name}");
+        }
+    }
+}
+
+#[test]
+fn depths_are_moved_and_put_into_a_part() {
+    let state = State {
+        depth: Some(Depth {
+            test: Compare::Always,
+            write: true,
+        }),
+        ..State::default()
+    };
+    let p = flat(&code("smooth"), state);
+    // From 0.5 at the left to 0.75 at the right, 8 pixels wide.
+    let v = SQUARE.map(|[x, y]| corner([x, y], 0.625 + x * 0.125, RED));
+    let draw = |depths, steps, slope, least| {
+        let mut to = Sheet::new(8, 8);
+        let offset = Offset {
+            steps,
+            slope,
+            least,
+        };
+        let live = Live {
+            depths,
+            offset,
+            ..Live::default()
+        };
+        to.draw(&p, Topology::Strip, &v, live);
+        to.depth[8 * 3 + 2]
+    };
+    let own = 0.5 + 0.25 * 2.5 / 8.0;
+    assert_eq!(draw([0.0, 1.0], 0.0, 0.0, 0.0), own);
+    assert_eq!(draw([0.5, 1.0], 0.0, 0.0, 0.0), 0.5 + own * 0.5);
+    // The other way around.
+    assert_eq!(draw([1.0, 0.0], 0.0, 0.0, 0.0), 1.0 - own);
+    // From 0.5 on up to 1 the numbers are 2^-24 apart, but the steps are
+    // told by the exponent: 2^-1 and 23 bits.
+    let step = 2f32.powi(-24);
+    assert_eq!(draw([0.0, 1.0], 3.0, 0.0, 0.0), own + 3.0 * step);
+    assert_eq!(draw([0.0, 1.0], -1e4, 0.0, 0.0), own - 1e4 * step);
+    assert_eq!(
+        draw([0.0, 1.0], 2.0, 0.0, 1.0 / 65536.0),
+        own + 2.0 / 65536.0
+    );
+    assert_eq!(draw([0.0, 1.0], 0.0, 2.0, 0.0), own + 2.0 * 0.25 / 8.0);
+    assert_eq!(draw([0.0, 1.0], 0.0, -40.0, 0.0), 0.0);
+}
+
+#[test]
+fn colours_that_are_given_are_mixed_in() {
+    let mix = [0.2, 0.4, 0.6, 0.8];
+    let (new, old) = ([1.0, 0.5, 0.25, 0.5], [0.4, 0.6, 0.8, 0.7]);
+    let one = |f: Factor, n: usize| match f {
+        Factor::Given => mix[n],
+        Factor::LessGiven => 1.0 - mix[n],
+        Factor::GivenAlpha => mix[3],
+        Factor::LessGivenAlpha => 1.0 - mix[3],
+        _ if n == 3 => 1.0,
+        _ => 0.3,
+    };
+    for f in [
+        Factor::Given,
+        Factor::LessGiven,
+        Factor::GivenAlpha,
+        Factor::LessGivenAlpha,
+        Factor::Room,
+    ] {
+        let sum = (f, Sum::Add, Factor::One);
+        let state = State {
+            blend: Some(Blend {
+                color: sum,
+                alpha: sum,
+            }),
+            ..State::default()
+        };
+        let mut to = Sheet::new(4, 4);
+        let put = |to: &mut Sheet, state, c| {
+            let live = Live {
+                mix,
+                ..Live::default()
+            };
+            let v = SQUARE.map(|p| corner(p, 0.5, c));
+            to.draw(&flat(&code("smooth"), state), Topology::Strip, &v, live);
+        };
+        put(&mut to, State::default(), old);
+        put(&mut to, state, new);
+        for (n, shift) in [16, 8, 0, 24].into_iter().enumerate() {
+            let want = (new[n] * one(f, n) + old[n]).min(1.0) * 255.0;
+            let got = to.at(1, 1) >> shift & 255;
+            // What was there had been made whole once already.
+            assert!((got as f32 - want).abs() <= 1.5, "{f:?} {n}: {got}, {want}");
+        }
+    }
+    // Neither face.
+    let state = State {
+        cull: Cull::Both,
+        ..State::default()
+    };
+    let mut to = Sheet::new(8, 8);
+    let p = flat(&code("smooth"), state);
+    let v = SQUARE.map(|p| corner(p, 0.5, RED));
+    assert_eq!(to.draw(&p, Topology::Strip, &v, Live::default()).pixels, 0);
+    // Along the upper end, which belongs to the line above, and the lower.
+    assert_eq!(to.draw(&p, Topology::Lines, &v, Live::default()).pixels, 8);
+}
+
+#[test]
+fn a_depth_is_seen_as_it_is() {
+    let texels: Vec<u32> = (0..16).map(|n| (n as f32 / 16.0).to_bits()).collect();
+    let mut t = Texture {
+        width: 4,
+        height: 4,
+        pitch: 4,
+        texels: &texels,
+        look: Look {
+            depth: true,
+            ..Look::default()
+        },
+        cube: false,
+        levels: 1,
+    };
+    let at = |x: f32, y: f32| [x / 4.0, y / 4.0, 0.0];
+    assert_eq!(t.look_up(at(2.5, 1.5), 0.0), [6.0 / 16.0, 0.0, 0.0, 1.0]);
+    t.look.linear = true;
+    assert_eq!(t.look_up(at(2.0, 1.0), 0.0)[0], 3.5 / 16.0);
+}
+
+/// The first six versions of an order have no words for any of this, and
+/// must not be told something else instead.
+#[test]
+fn an_order_says_no_more_than_it_can() {
+    let v = bytes(SQUARE.map(|p| corner(p, 0.5, RED)).as_flattened());
+    let try_one = |state: State, topology, live: Live| {
+        let p = flat(&code("smooth"), state);
+        let draw = Draw {
+            topology,
+            vertices: &v,
+            indices: Indices::None { first: 0 },
+            count: 4,
+            uniforms: &[],
+            textures: &[],
+            viewport: (0, 0, 32, 32),
+            scissor: None,
+            live,
+        };
+        let (mut color, mut depth) = (vec![0; 1024], vec![1.0; 1024]);
+        let to = Target {
+            width: 32,
+            height: 32,
+            pitch: 32,
+            color: &mut color,
+            depth: Some(&mut depth),
+            stencil: None,
+        };
+        let mut memory = vec![0; 1 << 15];
+        let [one, raw] = [false, true].map(|raw| wire::put_as(&mut memory, &p, &draw, &to, raw));
+        assert_eq!(one.is_ok(), raw.is_ok());
+        one.is_ok()
+    };
+    let (state, live) = (State::default(), Live::default());
+    assert!(try_one(state, Topology::Strip, live));
+    let mixed = Live {
+        mix: [1.0; 4],
+        ..live
+    };
+    // Which nothing asks for.
+    assert!(try_one(state, Topology::Strip, mixed));
+    for t in [Topology::Points, Topology::Lines, Topology::LineStrip] {
+        assert!(!try_one(state, t, live));
+    }
+    let keep = Stencil {
+        test: Compare::Always,
+        fail: Change::Keep,
+        behind: Change::Keep,
+        pass: Change::Keep,
+    };
+    let given = (Factor::Given, Sum::Add, Factor::Zero);
+    let odd = [
+        State {
+            stencil: Some([keep; 2]),
+            ..state
+        },
+        State {
+            cull: Cull::Both,
+            ..state
+        },
+        State {
+            blend: Some(Blend {
+                color: given,
+                alpha: given,
+            }),
+            ..state
+        },
+    ];
+    for s in odd {
+        assert!(!try_one(s, Topology::Strip, live), "{s:?}");
+    }
+    let mut odd = [live; 2];
+    odd[0].depths = [0.0, 0.5];
+    odd[1].offset.steps = 1.0;
+    for l in odd {
+        assert!(!try_one(state, Topology::Strip, l), "{l:?}");
+    }
+}

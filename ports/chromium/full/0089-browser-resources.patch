@@ -1,0 +1,45 @@
+--- a/components/safe_browsing/content/resources/download_file_types/BUILD.gn
++++ b/components/safe_browsing/content/resources/download_file_types/BUILD.gn
+@@ -28,6 +28,8 @@
+     target_arch = "win"
+   } else if (is_mac) {
+     target_arch = "mac"
++  } else if (is_sefar) {
++    target_arch = "sefar"
+   } else if (is_linux) {
+     target_arch = "linux"
+   } else {
+--- a/components/safe_browsing/content/resources/download_file_types/gen_file_type_proto.py
++++ b/components/safe_browsing/content/resources/download_file_types/gen_file_type_proto.py
+@@ -167,7 +167,10 @@
+         """Generate one or more binary protos using the parsed proto."""
+         if opts.type is not None:
+             # Just one platform type
+-            platform_enum = PlatformTypes()[opts.type]
++            if opts.type == "sefar":
++                platform_enum = download_file_types_pb2.DownloadFileType.PLATFORM_TYPE_ANY
++            else:
++                platform_enum = PlatformTypes()[opts.type]
+             outfile = os.path.join(opts.outdir, opts.outbasename)
+             FilterForPlatformAndWrite(pb, platform_enum, outfile)
+         else:
+@@ -202,7 +205,7 @@
+             command += ['-a']
+ 
+     def VerifyArgs(self, opts):
+-        if not opts.all and opts.type not in PlatformTypes():
++        if not opts.all and opts.type != "sefar" and opts.type not in PlatformTypes():
+             print("ERROR: Unknown platform type '%s'" % opts.type)
+             self.opt_parser.print_help()
+             return False
+--- a/components/policy/tools/generate_policy_source.py
++++ b/components/policy/tools/generate_policy_source.py
+@@ -38,7 +38,7 @@
+   'chrome.win': ['win'],
+   'chrome.linux': ['linux'],
+   'chrome.mac': ['mac'],
+-  'chrome.*': ['win', 'mac', 'linux'],
++  'chrome.*': ['win', 'mac', 'linux', 'sefar'],
+   'chrome.win7': ['win'],
+ }
+ 

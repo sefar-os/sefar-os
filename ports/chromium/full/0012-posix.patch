@@ -1,0 +1,29 @@
+--- a/v8/src/base/platform/platform-posix.cc
++++ b/v8/src/base/platform/platform-posix.cc
+@@ -800,7 +800,14 @@
+ 
+ 
+ void OS::Sleep(TimeDelta interval) {
++#if V8_OS_SEFAR
++  if (interval.InMicroseconds() <= 0) return;
++  struct timespec remaining = interval.ToTimespec();
++  while (nanosleep(&remaining, &remaining) == -1 && errno == EINTR) {
++  }
++#else
+   usleep(static_cast<useconds_t>(interval.InMicroseconds()));
++#endif
+ }
+ 
+ 
+--- a/v8/src/base/debug/stack_trace_posix.cc
++++ b/v8/src/base/debug/stack_trace_posix.cc
+@@ -370,7 +370,8 @@
+   // handler will run on that stack instead of the default stack. This can be
+   // useful for example if the stack pointer gets corrupted or in case of stack
+   // overflows, since that might prevent the handler from running properly.
+-  action.sa_flags = SA_RESETHAND | SA_SIGINFO | SA_ONSTACK;
++  action.sa_flags = static_cast<decltype(action.sa_flags)>(
++      SA_RESETHAND | SA_SIGINFO | SA_ONSTACK);
+   action.sa_sigaction = &StackDumpSignalHandler;
+   sigemptyset(&action.sa_mask);
+ 

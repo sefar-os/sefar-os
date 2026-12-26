@@ -1,0 +1,35 @@
+[package]
+name = "gfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bochsdrv"
+path = "src/bin/bochsdrv.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "intelgen7"
+path = "src/bin/intelgen7.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "intelgen9"
+path = "src/bin/intelgen9.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "display"
+path = "src/bin/display.rs"
+test = false
+bench = false
+
+[dependencies]
+sefar-gpu = { path = "../../crates/sefar-gpu" }
+libsefar = { path = "../libsefar" }
+sefar-3d = { path = "../../crates/sefar-3d" }
+sefar-icon = { path = "../../crates/sefar-icon" }

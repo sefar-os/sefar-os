@@ -1,0 +1,23 @@
+--- a/headless/lib/headless_content_main_delegate.cc
++++ b/headless/lib/headless_content_main_delegate.cc
+@@ -96,7 +96,7 @@
+ 
+ HeadlessContentMainDelegate* g_current_headless_content_main_delegate = nullptr;
+ 
+-#if !BUILDFLAG(IS_FUCHSIA)
++#if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_SEFAR)
+ base::LazyInstance<HeadlessCrashReporterClient>::Leaky g_headless_crash_client =
+     LAZY_INSTANCE_INITIALIZER;
+ #endif
+@@ -397,7 +397,10 @@
+     return;
+   }
+ 
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_SEFAR)
++  // Sefar has no Crashpad process or POSIX Wasm trap handler.
++  LOG(WARNING) << "Crash reporting is unavailable on Sefar";
++#elif BUILDFLAG(IS_FUCHSIA)
+   // TODO(crbug.com/40188745): Implement this when crash reporting is available
+   // for Fuchsia.
+   NOTIMPLEMENTED();

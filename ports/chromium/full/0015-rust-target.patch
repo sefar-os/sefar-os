@@ -1,0 +1,19 @@
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -1003,7 +1003,15 @@
+     # sequences, ignoring the platform, when stderr is not a terminal.
+     rustflags += [ "--color=always" ]
+   }
+-  if (rust_abi_target != "") {
++  if (is_sefar) {
++    _target_json = rebase_path("//build/toolchain/sefar/x86_64-unknown-sefar.json",
++                               root_build_dir)
++    rustflags += [
++      "-Zunstable-options",
++      "--target=$_target_json",
++      "-Cpanic=abort",
++    ]
++  } else if (rust_abi_target != "") {
+     rustflags += [ "--target=$rust_abi_target" ]
+   }
+   if (!use_thin_lto || !toolchain_supports_rust_thin_lto) {

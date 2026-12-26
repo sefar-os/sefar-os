@@ -1,0 +1,289 @@
+--- a/components/printing/browser/headless/headless_print_manager.cc
++++ b/components/printing/browser/headless/headless_print_manager.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "components/printing/browser/headless/headless_print_manager.h"
+ 
++#include "base/no_destructor.h"
+ #include "base/logging.h"
+ #include "components/printing/browser/print_to_pdf/pdf_print_result.h"
+ #include "printing/mojom/print.mojom.h"
+@@ -28,7 +29,15 @@
+ 
+ HeadlessPrintManager::~HeadlessPrintManager() = default;
+ 
++#if BUILDFLAG(IS_SEFAR)
+ // static
++HeadlessPrintManager::PrintCallback& HeadlessPrintManager::GetScriptedPrint() {
++  static base::NoDestructor<PrintCallback> print;
++  return *print;
++}
++#endif
++
++// static
+ void HeadlessPrintManager::BindPrintManagerHost(
+     mojo::PendingAssociatedReceiver<printing::mojom::PrintManagerHost> receiver,
+     content::RenderFrameHost* rfh) {
+@@ -55,6 +64,14 @@
+ 
+ void HeadlessPrintManager::GetDefaultPrintSettings(
+     GetDefaultPrintSettingsCallback callback) {
++#if BUILDFLAG(IS_SEFAR)
++  // window.print(): the browser's window saves the page as a PDF by itself.
++  if (HeadlessPrintManager::GetScriptedPrint()) {
++    HeadlessPrintManager::GetScriptedPrint().Run(web_contents());
++    std::move(callback).Run(nullptr);
++    return;
++  }
++#endif
+   DLOG(ERROR) << "Scripted print is not supported";
+   std::move(callback).Run(nullptr);
+ }
+--- a/components/printing/browser/headless/headless_print_manager.h
++++ b/components/printing/browser/headless/headless_print_manager.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ #include <string>
+ 
++#include "base/functional/callback.h"
+ #include "build/build_config.h"
+ #include "components/printing/browser/print_manager.h"
+ #include "components/printing/browser/print_to_pdf/pdf_print_job.h"
+@@ -30,6 +31,12 @@
+ 
+   HeadlessPrintManager(const HeadlessPrintManager&) = delete;
+   HeadlessPrintManager& operator=(const HeadlessPrintManager&) = delete;
++
++#if BUILDFLAG(IS_SEFAR)
++  // Who saves the page when it calls window.print().
++  using PrintCallback = base::RepeatingCallback<void(content::WebContents*)>;
++  static PrintCallback& GetScriptedPrint();
++#endif
+ 
+   static void BindPrintManagerHost(
+       mojo::PendingAssociatedReceiver<printing::mojom::PrintManagerHost>
+--- a/headless/BUILD.gn
++++ b/headless/BUILD.gn
+@@ -291,6 +291,9 @@
+       "//components/services/print_compositor/public/mojom",
+     ]
+   }
++  if (is_sefar) {
++    deps += [ "//components/services/sefar_pdf" ]
++  }
+   configs += [
+     ":headless_defines_config",
+     ":inside_headless_component",
+@@ -956,6 +959,7 @@
+     deps = [
+       ":headless_shell_lib",
+       "//base",
++      "//components/services/sefar_pdf:mojom",
+       "//content/public/app",
+       "//content/public/browser",
+       "//content/public/common",
+--- a/headless/lib/browser/headless_browser_context_impl.cc
++++ b/headless/lib/browser/headless_browser_context_impl.cc
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/not_fatal_until.h"
++#include "build/build_config.h"
+ #include "base/path_service.h"
+ #include "components/keyed_service/content/browser_context_dependency_manager.h"
+ #include "components/keyed_service/core/simple_key_map.h"
+@@ -29,6 +30,10 @@
+ #include "third_party/blink/public/common/origin_trials/trial_token_validator.h"
+ #include "ui/base/resource/resource_bundle.h"
+ 
++#if BUILDFLAG(IS_SEFAR)
++#include "headless/app/sefar_services.h"
++#endif
++
+ namespace headless {
+ 
+ namespace {
+@@ -207,7 +212,11 @@
+ 
+ content::DownloadManagerDelegate*
+ HeadlessBrowserContextImpl::GetDownloadManagerDelegate() {
++#if BUILDFLAG(IS_SEFAR)
++  return sefar_browser::GetServices().downloads;
++#else
+   return nullptr;
++#endif
+ }
+ 
+ content::BrowserPluginGuestManager*
+@@ -242,6 +251,11 @@
+ 
+ content::PermissionControllerDelegate*
+ HeadlessBrowserContextImpl::GetPermissionControllerDelegate() {
++#if BUILDFLAG(IS_SEFAR)
++  if (sefar_browser::GetServices().permissions) {
++    return sefar_browser::GetServices().permissions;
++  }
++#endif
+   return permission_controller_delegate_.get();
+ }
+ 
+--- a/headless/lib/browser/headless_browser_main_parts.cc
++++ b/headless/lib/browser/headless_browser_main_parts.cc
+@@ -7,6 +7,7 @@
+ #include <memory.h>
+ #include <stdio.h>
+ 
++#include "base/command_line.h"
+ #include "base/run_loop.h"
+ #include "build/build_config.h"
+ #include "components/headless/clipboard/headless_clipboard.h"
+@@ -25,7 +26,15 @@
+ HeadlessBrowserMainParts::~HeadlessBrowserMainParts() = default;
+ 
+ int HeadlessBrowserMainParts::PreMainMessageLoopRun() {
++#if BUILDFLAG(IS_SEFAR)
++  // The window's program uses the desktop's clipboard (Ozone's).
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "sefar-desktop-browser")) {
++    SetHeadlessClipboardForCurrentThread();
++  }
++#else
+   SetHeadlessClipboardForCurrentThread();
++#endif
+   screen_orientation_delegate_ =
+       std::make_unique<HeadlessScreenOrientationDelegate>();
+   browser_->PreMainMessageLoopRun();
+--- a/headless/lib/utility/headless_content_utility_client.cc
++++ b/headless/lib/utility/headless_content_utility_client.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "headless/lib/utility/headless_content_utility_client.h"
+ 
++#include "build/build_config.h"
+ #include "mojo/public/cpp/bindings/service_factory.h"
+ #include "printing/buildflags/buildflags.h"
+ #include "services/proxy_resolver/proxy_resolver_factory_impl.h"
+@@ -15,10 +16,20 @@
+ #include "content/public/utility/utility_thread.h"
+ #endif
+ 
++#if BUILDFLAG(IS_SEFAR)
++#include "components/services/sefar_pdf/pdf_pages_impl.h"
++#endif
++
+ namespace headless {
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_SEFAR)
++auto RunPdfPages(mojo::PendingReceiver<sefar::mojom::PdfPages> receiver) {
++  return std::make_unique<sefar::PdfPagesImpl>(std::move(receiver));
++}
++#endif
++
+ auto RunProxyResolver(
+     mojo::PendingReceiver<proxy_resolver::mojom::ProxyResolverFactory>
+         receiver) {
+@@ -43,6 +54,9 @@
+ void HeadlessContentUtilityClient::RegisterMainThreadServices(
+     mojo::ServiceFactory& services) {
+   services.Add(RunProxyResolver);
++#if BUILDFLAG(IS_SEFAR)
++  services.Add(RunPdfPages);
++#endif
+ #if BUILDFLAG(ENABLE_PRINTING)
+   services.Add(RunPrintCompositor);
+ #endif
+--- a/third_party/pdfium/core/fxcrt/fx_random.cpp
++++ b/third_party/pdfium/core/fxcrt/fx_random.cpp
+@@ -17,7 +17,7 @@
+ #if BUILDFLAG(IS_WIN)
+ #include <wincrypt.h>
+ #else
+-#include <sys/time.h>
++#include <time.h>
+ #include <unistd.h>
+ #endif
+ 
+@@ -50,10 +50,10 @@
+   seed ^= static_cast<uint32_t>(system_time.wMilliseconds) * 1000;
+   seed ^= GetCurrentProcessId();
+ #else
+-  struct timeval current_time;
+-  gettimeofday(&current_time, nullptr);
++  struct timespec current_time;
++  clock_gettime(CLOCK_REALTIME, &current_time);
+   seed ^= static_cast<uint32_t>(current_time.tv_sec) * 1000000;
+-  seed ^= static_cast<uint32_t>(current_time.tv_usec);
++  seed ^= static_cast<uint32_t>(current_time.tv_nsec / 1000);
+   seed ^= static_cast<uint32_t>(getpid());
+ #endif
+   return seed;
+--- a/third_party/pdfium/core/fxge/BUILD.gn
++++ b/third_party/pdfium/core/fxge/BUILD.gn
+@@ -131,6 +131,10 @@
+     sources += [ "linux/fx_linux_impl.cpp" ]
+   }
+ 
++  if (is_sefar) {
++    sources += [ "sefar/fx_sefar_impl.cpp" ]
++  }
++
+   if (is_mac) {
+     sources += [
+       "apple/capple_platform.cpp",
+--- a/third_party/pdfium/core/fxge/sefar/fx_sefar_impl.cpp
++++ b/third_party/pdfium/core/fxge/sefar/fx_sefar_impl.cpp
+@@ -0,0 +1,29 @@
++// Copyright 2026 The PDFium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <memory>
++
++#include "core/fxge/cfx_folderfontinfo.h"
++#include "core/fxge/cfx_gemodule.h"
++
++namespace {
++
++// Text that brings no font of its own is drawn with the fonts inside this
++// library.
++class SefarPlatform final : public CFX_GEModule::PlatformIface {
++ public:
++  void Init() override {}
++  void Terminate() override {}
++  std::unique_ptr<SystemFontInfoIface> CreateDefaultSystemFontInfo() override {
++    return std::make_unique<CFX_FolderFontInfo>();
++  }
++};
++
++}  // namespace
++
++// static
++std::unique_ptr<CFX_GEModule::PlatformIface>
++CFX_GEModule::PlatformIface::Create() {
++  return std::make_unique<SefarPlatform>();
++}
+--- a/third_party/pdfium/third_party/lcms/src/src/cmsps2.c
++++ b/third_party/pdfium/third_party/lcms/src/src/cmsps2.c
+@@ -378,7 +378,7 @@
+     _cmsIOPrintf(m, "%% %s\n", Title);
+     _cmsIOPrintf(m, "%% Source: %s\n", RemoveCR(DescASCII));
+     _cmsIOPrintf(m, "%%         %s\n", RemoveCR(CopyrightASCII));
+-    _cmsIOPrintf(m, "%% Created: %s", ctime(&timer)); // ctime appends a \n!!!
++    _cmsIOPrintf(m, "%% Created:\n");
+     _cmsIOPrintf(m, "%%\n");
+     _cmsIOPrintf(m, "%%%%BeginResource\n");
+ 
+--- a/ui/ozone/platform/headless/ozone_platform_headless.cc
++++ b/ui/ozone/platform/headless/ozone_platform_headless.cc
+@@ -175,6 +175,9 @@
+   SurfaceFactoryOzone* GetSurfaceFactoryOzone() override {
+     return factory_.get();
+   }
++  PlatformClipboard* GetPlatformClipboard() override {
++    return sefar::GetClipboard();
++  }
+ 
+  private:
+   std::unique_ptr<HeadlessSurfaceFactory> factory_ = sefar::MakeFactory();

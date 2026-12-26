@@ -1,0 +1,11 @@
+--- a/third_party/ffmpeg/ffmpeg_generated.gni
++++ b/third_party/ffmpeg/ffmpeg_generated.gni
+@@ -16,7 +16,7 @@
+ ffmpeg_c_deps = []
+ ffmpeg_asm_deps = []
+ 
+-use_linux_config = is_linux || is_chromeos || is_fuchsia
++use_linux_config = is_linux || is_chromeos || is_fuchsia || is_sefar
+ 
+ ffmpeg_asm_deps += [
+   "libavcodec/x86/sbrdsp.asm",

@@ -1,0 +1,36 @@
+--- a/base/process/kill_posix.cc
++++ b/base/process/kill_posix.cc
+@@ -16,6 +16,9 @@
+ #include "base/process/process_iterator.h"
+ #include "base/threading/platform_thread.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_SEFAR)
++#include <sys/syscall.h>
++#endif
+ 
+ namespace base {
+ 
+@@ -81,11 +84,23 @@
+ 
+ TerminationStatus GetKnownDeadTerminationStatus(ProcessHandle handle,
+                                                 int* exit_code) {
++#if BUILDFLAG(IS_SEFAR)
++  // A disconnected channel can belong to a worker that already exited.
++  // Preserve its wait status before terminating a still-running child.
++  const auto status = GetTerminationStatusImpl(handle, false, exit_code);
++  if (status != TERMINATION_STATUS_STILL_RUNNING)
++    return status;
++  if (syscall(__NR_terminate, static_cast<long>(handle), 0L, 0L, 0L, 0L, 0L) < 0) {
++    DPLOG(ERROR) << "Unable to terminate Sefar worker " << handle;
++    return GetTerminationStatusImpl(handle, false, exit_code);
++  }
++#else
+   bool result = kill(handle, SIGKILL) == 0;
+ 
+   if (!result) {
+     DPLOG(ERROR) << "Unable to terminate process " << handle;
+   }
++#endif
+ 
+   return GetTerminationStatusImpl(handle, true /* can_block */, exit_code);
+ }

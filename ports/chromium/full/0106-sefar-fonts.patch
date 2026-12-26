@@ -1,0 +1,114 @@
+--- a/skia/BUILD.gn
++++ b/skia/BUILD.gn
+@@ -434,6 +434,10 @@
+     if (enable_freetype) {
+       sources += skia_ports_freetype_sources
+       sources += skia_ports_fontmgr_custom_sources
++      if (is_sefar) {
++        sources += skia_ports_fontmgr_embedded_sources
++        public += skia_ports_fontmgr_embedded_public
++      }
+       sources += skia_ports_fontmgr_empty_sources
+       public += skia_ports_fontmgr_empty_public
+     }
+--- a/skia/ext/font_utils.cc
++++ b/skia/ext/font_utils.cc
+@@ -51,6 +51,10 @@
+ 
+ #if defined(SK_FONTMGR_FREETYPE_EMPTY_AVAILABLE)
+ #include "third_party/skia/include/ports/SkFontMgr_empty.h"
++#endif
++
++#if BUILDFLAG(IS_SEFAR)
++#include "third_party/skia/include/ports/SkFontMgr_data.h"
+ #endif
+ 
+ #include <mutex>
+@@ -100,6 +104,12 @@
+                                SkFontScanner_Make_Fontations());
+ #elif BUILDFLAG(IS_WIN)
+   return SkFontMgr_New_DirectWrite();
++#elif BUILDFLAG(IS_SEFAR)
++  auto font = SkData::MakeFromFileName("/bin/ReadexPro.ttf");
++  if (!font)
++    return SkFontMgr::RefEmpty();
++  sk_sp<SkData> fonts[] = {std::move(font)};
++  return SkFontMgr_New_Custom_Data(fonts);
+ #elif defined(SK_FONTMGR_FREETYPE_EMPTY_AVAILABLE)
+   return SkFontMgr_New_Custom_Empty();
+ #else
+--- a/third_party/skia/src/ports/SkFontMgr_custom.cpp
++++ b/third_party/skia/src/ports/SkFontMgr_custom.cpp
+@@ -173,6 +173,13 @@
+ }
+ 
+ sk_sp<SkFontStyleSet> SkFontMgr_Custom::onMatchFamily(const char familyName[]) const {
++#if defined(__sefar__)
++    if (!familyName || !*familyName || !strcmp(familyName, "sans-serif") ||
++        !strcmp(familyName, "serif") || !strcmp(familyName, "Arial") ||
++        !strcmp(familyName, "Times New Roman") || !strcmp(familyName, "monospace")) {
++        return fDefaultFamily ? fDefaultFamily : fFamilies[0];
++    }
++#endif
+     for (int i = 0; i < fFamilies.size(); ++i) {
+         if (fFamilies[i]->getFamilyName().equals(familyName)) {
+             return fFamilies[i];
+@@ -189,10 +196,17 @@
+ }
+ 
+ sk_sp<SkTypeface> SkFontMgr_Custom::onMatchFamilyStyleCharacter(
+-    const char familyName[], const SkFontStyle&,
++    const char familyName[], const SkFontStyle& style,
+     const char* bcp47[], int bcp47Count,
+-    SkUnichar) const
++    SkUnichar ch) const
+ {
++#if defined(__sefar__)
++    for (const auto& family : fFamilies) {
++        auto face = family->matchStyle(style);
++        if (face && face->unicharToGlyph(ch))
++            return face;
++    }
++#endif
+     return nullptr;
+ }
+ 
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -2024,7 +2024,7 @@
+     deps += [ "//third_party/blink/renderer/platform/widget/compositing/android_webview" ]
+   }
+ 
+-  if (is_fuchsia) {
++  if (is_fuchsia || is_sefar) {
+     sources += [ "fonts/fuchsia/font_cache_fuchsia.cc" ]
+   }
+ 
+--- a/third_party/blink/renderer/platform/fonts/fuchsia/font_cache_fuchsia.cc
++++ b/third_party/blink/renderer/platform/fonts/fuchsia/font_cache_fuchsia.cc
+@@ -31,7 +31,11 @@
+ namespace blink {
+ 
+ static AtomicString& MutableSystemFontFamily() {
++#if BUILDFLAG(IS_SEFAR)
++  static base::NoDestructor<AtomicString> system_font_family("Readex Pro");
++#else
+   static base::NoDestructor<AtomicString> system_font_family;
++#endif
+   return *system_font_family;
+ }
+ 
+--- a/content/common/BUILD.gn
++++ b/content/common/BUILD.gn
+@@ -396,7 +396,10 @@
+     ]
+   }
+ 
+-  if (is_mac || is_win || is_android || is_fuchsia || is_ios) {
++  if (is_sefar) {
++    sources += [ "font_list_sefar.cc" ]
++  }
++  if (is_mac || is_win || is_android || is_fuchsia || is_ios || is_sefar) {
+     sources -= [ "font_list_fontconfig.cc" ]
+   }
+ 

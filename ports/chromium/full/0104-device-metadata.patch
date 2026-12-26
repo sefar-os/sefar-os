@@ -1,0 +1,42 @@
+--- a/components/trusted_vault/trusted_vault_connection_impl.cc
++++ b/components/trusted_vault/trusted_vault_connection_impl.cc
+@@ -124,8 +124,8 @@
+   return trusted_vault_pb::PhysicalDeviceMetadata::DEVICE_TYPE_MAC_OS;
+ #elif BUILDFLAG(IS_WIN)
+   return trusted_vault_pb::PhysicalDeviceMetadata::DEVICE_TYPE_WINDOWS;
+-#elif BUILDFLAG(IS_FUCHSIA)
+-  // Not used in Fuchsia.
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)
++  // The protocol has no Sefar device identifier.
+   return trusted_vault_pb::PhysicalDeviceMetadata::DEVICE_TYPE_UNKNOWN;
+ #else
+ #error Please handle your new device OS here.
+--- a/components/policy/core/common/cloud/cloud_policy_util.cc
++++ b/components/policy/core/common/cloud/cloud_policy_util.cc
+@@ -185,6 +185,8 @@
+   return base::android::android_info::model();
+ #elif BUILDFLAG(IS_CHROMEOS)
+   NOTREACHED();
++#elif BUILDFLAG(IS_SEFAR)
++  return {};
+ #else
+ #error Unsupported platform
+ #endif
+@@ -192,7 +194,7 @@
+ 
+ std::string GetOSVersion() {
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_APPLE) || \
+-    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)
+   return base::SysInfo::OperatingSystemVersion();
+ #elif BUILDFLAG(IS_WIN)
+   base::win::OSInfo::VersionNumber version_number =
+@@ -244,7 +246,7 @@
+     return std::string();
+   }
+   return primary_session->account_id().GetUserEmail();
+-#elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_SEFAR)
+   // TODO(crbug.com/40200780): This should be fully implemented when there is
+   // support in fuchsia.
+   return std::string();

@@ -1,0 +1,68 @@
+--- a/v8/src/d8/d8-posix.cc
++++ b/v8/src/d8/d8-posix.cc
+@@ -9,6 +9,11 @@
+ 
+ #ifndef V8_OS_ZOS
+ #include <netinet/ip.h>
++#if V8_OS_SEFAR
++#include <netinet/in.h>
++#include <arpa/inet.h>
++#include <time.h>
++#endif
+ #endif
+ #include <signal.h>
+ #include <stdlib.h>
+@@ -82,6 +87,17 @@
+   return 0;
+ }
+ 
++static void ReadTimeoutClock(struct timeval* value) {
++#if V8_OS_SEFAR
++  struct timespec ts;
++  CHECK_EQ(0, clock_gettime(CLOCK_MONOTONIC, &ts));
++  value->tv_sec = ts.tv_sec;
++  value->tv_usec = ts.tv_nsec / 1000;
++#else
++  gettimeofday(value, nullptr);
++#endif
++}
++
+ // Suspends the thread until there is data available from the child process.
+ // Returns false on timeout, true on data ready.
+ static bool WaitOnFD(int fd, int read_timeout, int total_timeout,
+@@ -91,7 +107,7 @@
+   int gone = 0;
+   if (total_timeout != -1) {
+     struct timeval time_now;
+-    gettimeofday(&time_now, nullptr);
++    ReadTimeoutClock(&time_now);
+     time_t seconds = time_now.tv_sec - start_time.tv_sec;
+     gone = static_cast<int>(seconds * 1000 +
+                             (time_now.tv_usec - start_time.tv_usec) / 1000);
+@@ -118,7 +134,7 @@
+ static bool TimeIsOut(const struct timeval& start_time, const int& total_time) {
+   if (total_time == -1) return false;
+   struct timeval time_now;
+-  gettimeofday(&time_now, nullptr);
++  ReadTimeoutClock(&time_now);
+   // Careful about overflow.
+   int seconds = static_cast<int>(time_now.tv_sec - start_time.tv_sec);
+   if (seconds > 100) {
+@@ -344,7 +360,7 @@
+ // See http://code.google.com/p/v8/issues/detail?id=401.
+ #if defined(WNOWAIT) && !defined(ANDROID) && !defined(__APPLE__) && \
+     !defined(__NetBSD__) && !defined(__Fuchsia__)
+-#if !defined(__FreeBSD__)
++#if !defined(__FreeBSD__) && !defined(__sefar__)
+ #define HAS_WAITID 1
+ #endif
+ #endif
+@@ -442,7 +458,7 @@
+   }
+ 
+   struct timeval start_time;
+-  gettimeofday(&start_time, nullptr);
++  ReadTimeoutClock(&start_time);
+ 
+   ExecArgs exec_args;
+   if (!exec_args.Init(isolate, info[0], command_args)) {

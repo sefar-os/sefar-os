@@ -1,0 +1,26 @@
+--- a/src/header/pthread/cbindgen.toml
++++ b/src/header/pthread/cbindgen.toml
+@@ -16,9 +16,9 @@
+ // A value that shall not compare equal to any exiting thread.
+ #define PTHREAD_NULL ((pthread_t)NULL)
+ 
+-#define PTHREAD_COND_INITIALIZER {0}
+-#define PTHREAD_MUTEX_INITIALIZER {0}
+-#define PTHREAD_RWLOCK_INITIALIZER {0}
++#define PTHREAD_COND_INITIALIZER {{0}}
++#define PTHREAD_MUTEX_INITIALIZER {{0}}
++#define PTHREAD_RWLOCK_INITIALIZER {{0}}
+ 
+ #define pthread_cleanup_push(ROUTINE, ARG) do { \\
+   struct { \\
+--- a/src/header/bits_pthreadoi/cbindgen.toml
++++ b/src/header/bits_pthreadoi/cbindgen.toml
+@@ -9,7 +9,7 @@
+ after_includes = """
+ #include <bits/pthreadonce-t.h> // for pthread_once_t from sys/types.h
+ 
+-#define PTHREAD_ONCE_INIT ((pthread_once_t){0})
++#define PTHREAD_ONCE_INIT ((pthread_once_t){{0}})
+ """
+ language = "C"
+ no_includes = true

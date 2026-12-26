@@ -1,0 +1,30 @@
+# Copyright (c) 2026 NET SERVICE OGX. Created by MIMMI MOHAMMED ELDJILALI.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+group("browser") {
+  deps = [
+    ":sefar-http-test",
+    ":sefar-ipc-test",
+    "//headless:headless_shell",
+    "//headless:sefar-browser",
+  ]
+}
+
+executable("sefar-http-test") {
+  sources = [ "http.cc" ]
+  deps = [
+    "//base",
+    "//base:i18n",
+    "//net",
+    "//url",
+  ]
+}
+
+executable("sefar-ipc-test") {
+  sources = [ "ipc.cc" ]
+  deps = [
+    "//base",
+    "//mojo/public/cpp/platform",
+    "//ui/gfx:memory_buffer",
+  ]
+}

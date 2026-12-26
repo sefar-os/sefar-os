@@ -1,0 +1,11 @@
+[package]
+name = "aml"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "An ACPI Machine Language (AML) interpreter for Sefar OS, written from scratch (no_std + alloc)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

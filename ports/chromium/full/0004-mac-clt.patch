@@ -1,0 +1,118 @@
+--- a/build/config/mac/mac_sdk.gni
++++ b/build/config/mac/mac_sdk.gni
+@@ -110,53 +110,72 @@
+ }
+ sdk_info_args += [ mac_sdk_name ]
+ 
+-_mac_sdk_result = exec_script(script_name, sdk_info_args, "scope")
+-xcode_version = _mac_sdk_result.xcode_version
+-xcode_version_int = _mac_sdk_result.xcode_version_int
+-xcode_build = _mac_sdk_result.xcode_build
+-if (mac_sdk_path == "" && use_system_xcode) {
+-  mac_sdk_path = _mac_sdk_result.sdk_path
++declare_args() {
++  sefar_clt_sdk = ""
++  sefar_clt_bin = ""
++  sefar_clt_version = ""
++  sefar_clt_build = ""
+ }
+ 
+-if (use_system_xcode) {
+-  # The tool will print the SDK path on the first line, and the version on the
+-  # second line.
+-  find_sdk_args = [
+-    "--print_sdk_path",
+-    "--print_bin_path",
+-    "--print_sdk_build",
+-    mac_sdk_min,
+-  ]
+-  find_sdk_lines =
+-      exec_script("//build/mac/find_sdk.py", find_sdk_args, "list lines")
+-  mac_sdk_version = find_sdk_lines[3]
+-  mac_sdk_build_version = find_sdk_lines[2]
+-  if (mac_sdk_path == "") {
+-    mac_sdk_path = find_sdk_lines[0]
+-    mac_bin_path = find_sdk_lines[1]
++if (target_os == "sefar" && host_os == "mac" && sefar_clt_sdk != "") {
++  assert(sefar_clt_bin != "" && sefar_clt_version != "" && sefar_clt_build != "")
++  mac_sdk_path = sefar_clt_sdk
++  mac_bin_path = sefar_clt_bin
++  mac_sdk_version = sefar_clt_version
++  mac_sdk_build_version = sefar_clt_build
++  # CLT provides the SDK, but no Xcode IDE or Xcode-only features.
++  xcode_version = ""
++  xcode_version_int = 0
++  xcode_build = ""
++} else {
++  _mac_sdk_result = exec_script(script_name, sdk_info_args, "scope")
++  xcode_version = _mac_sdk_result.xcode_version
++  xcode_version_int = _mac_sdk_result.xcode_version_int
++  xcode_build = _mac_sdk_result.xcode_build
++  if (mac_sdk_path == "" && use_system_xcode) {
++    mac_sdk_path = _mac_sdk_result.sdk_path
++  }
++
++  if (use_system_xcode) {
++    # The tool will print the SDK path on the first line, and the version on the
++    # second line.
++    find_sdk_args = [
++      "--print_sdk_path",
++      "--print_bin_path",
++      "--print_sdk_build",
++      mac_sdk_min,
++    ]
++    find_sdk_lines =
++        exec_script("//build/mac/find_sdk.py", find_sdk_args, "list lines")
++    mac_sdk_version = find_sdk_lines[3]
++    mac_sdk_build_version = find_sdk_lines[2]
++    if (mac_sdk_path == "") {
++      mac_sdk_path = find_sdk_lines[0]
++      mac_bin_path = find_sdk_lines[1]
++    } else {
++      mac_bin_path = find_sdk_lines[1]
++    }
+   } else {
+-    mac_bin_path = find_sdk_lines[1]
++    # When universal Xcode 26.6 is used (Xcode version < 27.0 / 2700), select the
++    # corresponding universal SDK version. This occurs on Intel x86 hosts, as
++    # Xcode 27+ is ARM-only.
++    if (xcode_version_int < 2700) {
++      mac_sdk_version = mac_sdk_official_universal_version
++      mac_sdk_build_version = mac_sdk_official_universal_build_version
++    } else {
++      mac_sdk_version = mac_sdk_official_version
++      mac_sdk_build_version = mac_sdk_official_build_version
++    }
++    _dev = _hermetic_xcode_path + "/Contents/Developer"
++    _sdk = "MacOSX${mac_sdk_version}.sdk"
++    mac_sdk_path = _dev + "/Platforms/MacOSX.platform/Developer/SDKs/$_sdk"
++    mac_bin_path = _dev + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/"
++
++    # If we're using hermetic Xcode, then we want the paths to be relative so that
++    # generated ninja files are independent of the directory location.
++    # TODO(thakis): Do this at the uses of this variable instead.
++    mac_bin_path = rebase_path(mac_bin_path, root_build_dir)
+   }
+-} else {
+-  # When universal Xcode 26.6 is used (Xcode version < 27.0 / 2700), select the
+-  # corresponding universal SDK version. This occurs on Intel x86 hosts, as
+-  # Xcode 27+ is ARM-only.
+-  if (xcode_version_int < 2700) {
+-    mac_sdk_version = mac_sdk_official_universal_version
+-    mac_sdk_build_version = mac_sdk_official_universal_build_version
+-  } else {
+-    mac_sdk_version = mac_sdk_official_version
+-    mac_sdk_build_version = mac_sdk_official_build_version
+-  }
+-  _dev = _hermetic_xcode_path + "/Contents/Developer"
+-  _sdk = "MacOSX${mac_sdk_version}.sdk"
+-  mac_sdk_path = _dev + "/Platforms/MacOSX.platform/Developer/SDKs/$_sdk"
+-  mac_bin_path = _dev + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/"
+-
+-  # If we're using hermetic Xcode, then we want the paths to be relative so that
+-  # generated ninja files are independent of the directory location.
+-  # TODO(thakis): Do this at the uses of this variable instead.
+-  mac_bin_path = rebase_path(mac_bin_path, root_build_dir)
+ }
+ 
+ _sdk_root = rebase_path(mac_sdk_path, root_build_dir)

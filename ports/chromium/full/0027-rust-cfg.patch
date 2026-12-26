@@ -1,0 +1,16 @@
+--- a/build/rust/gni_impl/rustc_print_cfg.py
++++ b/build/rust/gni_impl/rustc_print_cfg.py
+@@ -33,7 +33,12 @@
+     # TODO(lukasza): Check if command-line flags other `--target` may affect the
+     # output of `--print-cfg`.  If so, then consider also passing extra `args`
+     # (derived from `rustflags` maybe?).
+-    args = [rustc_path, "--print=cfg", f"--target={target}"]
++    args = [rustc_path, "--print=cfg"]
++    if target == "x86_64-unknown-sefar":
++        args.append("-Zunstable-options")
++        target = os.path.join(os.path.dirname(__file__), "..", "..",
++                              "toolchain", "sefar", target + ".json")
++    args.append(f"--target={target}")
+ 
+     os.makedirs(os.path.dirname(output_path), exist_ok=True)
+     with open(output_path, 'w') as output_file:

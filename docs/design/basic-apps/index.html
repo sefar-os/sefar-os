@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en" data-app="calc" data-size="normal" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Sefar OS: basic apps</title>
+<style>
+@font-face{font-family:Readex;src:url(ReadexPro.ttf);font-weight:160 700}
+/* Every colour is a role of userspace/gui/src/look.rs, dark then light. */
+:root{--deep:#0F1724;--window:#141C27;--side:#1C2430;--card:#1D2532;--sel:#2E3A4C;--field:#1F2732;--raised:#252F3A;--code:#141C29;
+ --bar:#0C121Aee;--text:#EEF1F4;--soft:#C7D0D8;--muted:#8B97A2;--edge:#ffffff1f;--hair:#ffffff14;--accent:#3B82F6;--you:#5B8DEF;--sys:#3CCF9F;
+ --dock:#3a4a60b8;--glass:#141C27e0;--shade:#060A10;--danger:#E2555F;--ok:#63dbb6}
+[data-theme=light]{--deep:#DCE3EC;--window:#F5F7FA;--side:#EAEEF3;--card:#fff;--sel:#D5DEEA;--field:#EDF0F4;--raised:#E3E8EE;--code:#EEF2F6;
+ --bar:#E9EEF4f2;--text:#161D29;--soft:#3A4556;--muted:#5c6878;--edge:#161d2926;--hair:#161d2917;--accent:#2f69c4;--you:#3a62ae;--sys:#1b7a5f;
+ --dock:#e9eef4d9;--glass:#f5f7fae8;--shade:#5c6878;--danger:#aa2638;--ok:#14664d}
+*{box-sizing:border-box;margin:0}
+body{background:#0a0e15;font:15px/1.5 Readex,sans-serif;color:#EEF1F4}
+body>nav{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 12px}
+body>nav button{font:inherit;color:#C7D0D8;background:#1D2532;border:1px solid #ffffff1f;border-radius:10px;padding:5px 9px;font-size:14px;cursor:pointer}
+body>nav button[aria-pressed=true]{background:#3B82F6;color:#fff;border-color:#3B82F6}
+body>nav button:focus-visible{outline:2px solid #9bc3ff;outline-offset:2px}
+body>nav i{flex:1}
+#fit{overflow:hidden;margin:0 auto}
+#screen{width:1280px;height:800px;position:relative;overflow:hidden;transform-origin:0 0;color:var(--text);background:var(--deep) url(wall-dark.jpg) center/cover;font-size:15px;line-height:20px}
+[data-theme=light] #screen{background-image:url(wall-light.jpg)}
+#screen svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+/* the desktop, as it is today */
+.top{position:absolute;inset:0 0 auto;height:40px;background:var(--bar);display:flex;align-items:center;gap:26px;padding:0 20px;border-bottom:1px solid var(--hair);font-size:14.5px}
+.top b{font-weight:600}.top i{flex:1}
+.dock{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:16px;padding:8px 12px;background:var(--dock);border:1px solid var(--edge);border-radius:20px}
+.dock span{position:relative}.dock img{width:44px;height:44px;display:block}
+.dock .on::after{content:"";position:absolute;bottom:-6px;left:20px;width:4px;height:4px;border-radius:2px;background:var(--you)}
+.win{container:win/size;position:absolute;display:flex;flex-direction:column;background:var(--window);border:1px solid var(--edge);border-radius:16px;overflow:hidden;box-shadow:0 14px 44px #060a1066}
+.bar{height:46px;flex:none;display:flex;align-items:center;justify-content:center;gap:9px;position:relative;border-bottom:1px solid var(--hair);font-weight:600;font-size:15px}
+.bar img{width:20px;height:20px}
+.bar .c{position:absolute;inset-inline-start:12px;display:flex;gap:8px}
+.bar .c span{width:20px;height:20px;border-radius:6px;border:1px solid var(--edge);background:var(--raised);display:grid;place-items:center}
+.bar .c svg{width:12px!important;height:12px!important;stroke-width:2.6!important}
+.you{font-size:11px;font-weight:500;letter-spacing:.3px;color:var(--you);background:color-mix(in srgb,var(--you) 18%,transparent);border-radius:9px;padding:0 9px;line-height:19px;position:relative}
+.you::after{content:"";position:absolute;left:0;right:0;bottom:-14px;height:2px;background:var(--you)}
+.sys{color:var(--sys);background:color-mix(in srgb,var(--sys) 16%,transparent)}.sys::after{display:none}
+.tools{display:flex;align-items:center;gap:6px;height:52px;padding:0 12px;flex:none;border-bottom:1px solid var(--hair)}
+.tools i{flex:1}
+.b{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;min-width:36px;padding:0 9px;border-radius:10px;color:var(--soft);white-space:nowrap}
+.b.t{padding:0 13px}.b.r{background:var(--raised);border:1px solid var(--edge);color:var(--text)}
+.b.on{background:var(--sel);color:var(--text)}.b.p{background:var(--accent);color:#fff;padding:0 18px;font-weight:500}.b.off{opacity:.4}
+.sep{width:1px;height:22px;background:var(--edge);margin:0 6px}
+.pill{position:absolute;background:var(--glass);border:1px solid var(--edge);box-shadow:0 8px 28px #060a1055;border-radius:16px;display:flex;align-items:center;gap:4px;padding:7px}
+.foot{height:32px;flex:none;border-top:1px solid var(--hair);display:flex;align-items:center;gap:20px;padding:0 16px;font-size:13px;color:var(--muted)}
+.foot i{flex:1}.foot span{white-space:nowrap}
+.win.max{border:0;border-radius:0;box-shadow:none}.win.max>.bar{display:none}
+.top .frame{display:none;align-items:center;gap:9px;font-weight:600;position:relative;height:40px}
+.top .frame .c{position:static;display:flex;gap:8px;margin-inline-end:8px}.top .frame .you::after{bottom:-10px}
+.top .frame .c span{width:20px;height:20px;border-radius:6px;border:1px solid var(--edge);background:var(--raised);display:grid;place-items:center}
+.top .frame .c svg{width:12px!important;height:12px!important;stroke-width:2.6!important}.top .frame img{width:20px;height:20px}
+.maxed .top .frame{display:flex}.maxed .top .m{display:none}.maxed .dock{display:none}
+.num{font-variant-numeric:tabular-nums}
+.app{display:none}
+[data-app=shot] #shot,[data-app=shot2] #shot2,[data-app=images] #images,[data-app=editor] #editor,[data-app=calc] #calc,[data-app=clip] #clip{display:block}
+/* screenshot */
+.sel{position:absolute;left:196px;top:118px;width:704px;height:440px;border:2px solid #fff;box-shadow:0 0 0 2000px #060a1094}
+.sel u{position:absolute;width:12px;height:12px;border-radius:50%;background:#fff;border:3px solid var(--accent)}
+.size{position:absolute;left:0;top:-36px;background:var(--glass);border:1px solid var(--edge);border-radius:9px;padding:2px 11px;font-size:13px}
+.thumb{position:absolute;right:20px;bottom:92px;width:276px;background:var(--glass);border:1px solid var(--edge);border-radius:16px;padding:10px;box-shadow:0 10px 34px #060a1077}
+.thumb .pic{height:150px;border-radius:9px;background:url(photo.jpg) center/cover;border:1px solid var(--hair)}
+.thumb p{font-size:13px;color:var(--soft);padding:8px 4px 6px}
+.thumb div.row{display:flex;gap:6px}.thumb .b{height:34px;flex:1;font-size:14px;padding:0 6px}
+[data-app=shot][data-size=small] #shot .pill .t:not(.on) span{display:none}
+[data-app=shot][data-size=full] .sel{inset:3px;width:auto;height:auto;box-shadow:none}[data-app=shot][data-size=full] .size{top:52px;left:14px}[data-app=shot][data-size=full] .sel u{display:none}[data-app=shot][data-size=full] .dock{display:none}
+/* images */
+.view{flex:1;min-height:0;position:relative;background:var(--deep);overflow:hidden}
+.view .box{position:absolute;inset:16px 16px 74px;display:grid;place-items:center;container:box/size}
+.view .box img{width:min(100cqw,186.07cqh);aspect-ratio:1710/919;border-radius:4px;box-shadow:0 6px 30px #060a1066}
+.view .pill{left:50%;transform:translateX(-50%)}.few{display:none!important}
+.film{height:76px;flex:none;overflow:hidden;display:flex;gap:8px;align-items:center;justify-content:center;border-top:1px solid var(--hair)}
+.film span{flex:none;width:76px;height:52px;border-radius:8px;background-size:cover;background-position:center;opacity:.62}
+.film .on{outline:2px solid var(--accent);outline-offset:2px;opacity:1}
+@container win (max-width:560px){.view .many{display:none}.view .few{display:inline-flex!important}.view .box{inset:10px 10px 66px}.view .pill{bottom:8px!important}
+ .film{height:58px}.film span{width:52px;height:38px;border-radius:6px}}
+@container win (max-width:420px){.view .sep{display:none}.view .b{min-width:33px;padding:0 6px}}
+@container win (max-height:360px){.film{display:none}}
+@container win (min-width:1100px){.film{height:92px}.film span{width:98px;height:66px}}
+/* editor */
+.page{flex:1;min-height:0;overflow:hidden;font-size:16.5px;line-height:30px}
+.page p::before{counter-increment:n;content:counter(n);position:absolute;left:0;width:36px;text-align:right;color:var(--muted);font-size:13px;opacity:.75}.page.plain p::before{display:none}
+.page div{counter-reset:n;max-width:980px;margin:0 auto;padding:14px 16px}
+.page p{min-height:1lh;padding:0 10px 0 56px;border-radius:6px;position:relative}.page[dir=rtl] p{padding:0 56px 0 10px;text-align:right}.page[dir=rtl] p::before{left:auto;right:0;text-align:left}.page.plain p{padding:0 10px!important}.page p[dir=ltr]{text-align:left!important}
+.page .here{background:color-mix(in srgb,var(--text) 5%,transparent)}
+@container win (max-width:620px){.tools .t{padding:0;width:38px}.tools .t span{display:none}.tools .find{width:38px!important;padding:0;background:none!important;border-color:transparent;justify-content:center!important}.tools .find span{display:none}
+ .foot .many{display:none}.page p{padding-left:44px}.page[dir=rtl] p{padding-right:44px}.page p::before{width:26px}.page{font-size:15.5px;line-height:27px}.page div{padding:10px 8px}}
+.page mark{background:color-mix(in srgb,var(--accent) 42%,transparent);color:inherit;border-radius:3px}
+.caret{display:inline-block;width:2px;height:21px;background:var(--accent);vertical-align:-4px}
+/* calculator */
+.calc{flex:1;min-height:0;display:flex}
+.sums{display:none;flex:none;width:clamp(200px,27cqw,320px);background:var(--side);border-inline-end:1px solid var(--hair);padding:16px 12px;flex-direction:column;gap:2px}
+.pad{direction:ltr}.sums h4{display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600;padding:0 10px 10px}.sums h4 svg{color:var(--muted)}
+.sums p{text-align:end;padding:7px 10px;border-radius:10px;font-size:13.5px;color:var(--muted);direction:ltr;text-align:right}.sums p b{display:block;font-weight:400;font-size:19px;line-height:26px;color:var(--text)}.sums .on{background:var(--sel)}
+.pad{flex:1;min-width:0;max-width:max(780px,92cqh);margin:0 auto;display:flex;flex-direction:column;padding:clamp(8px,3cqh,30px) clamp(12px,4cqw,32px) clamp(12px,3.6cqh,32px)}
+.show{text-align:right;flex:0 1 27%;min-height:58px;display:flex;flex-direction:column;justify-content:flex-end;padding:0 2px clamp(6px,2cqh,18px);overflow:hidden;white-space:nowrap}
+.show s{text-decoration:none;color:var(--muted);font-size:14px}.show em{font-style:normal;color:var(--soft);font-size:clamp(15px,3.3cqh,34px);line-height:1.5}
+.show strong{font-weight:400;font-size:clamp(30px,min(9.200cqh,15cqw),104px);line-height:1.12;letter-spacing:-.5px}
+.keys{flex:1;min-height:0;display:grid;grid-template:repeat(5,1fr)/repeat(4,1fr);gap:clamp(5px,1.6cqh,12px)}
+.keys span{min-height:0;border-radius:clamp(9px,2.8cqh,20px);background:var(--card);display:grid;place-items:center;font-size:clamp(17px,4.2cqh,44px);border:1px solid var(--hair)}
+.keys .f{background:var(--raised);color:var(--soft);font-size:clamp(15px,3.6cqh,38px)}.keys .o{background:color-mix(in srgb,var(--accent) 20%,var(--window));font-size:clamp(19px,4.7cqh,50px)}
+.keys svg.i{width:clamp(18px,4.6cqh,46px)!important;height:clamp(18px,4.6cqh,46px)!important}
+@container win (max-width:400px){.bar{padding-left:96px;padding-right:12px}.bar span{white-space:nowrap}}
+.keys .e{background:var(--accent);color:#fff;font-size:clamp(20px,5cqh,52px)}
+@container win (min-width:600px){.sums{display:flex}.show s{display:none}}
+@container win (max-height:440px){.show s{display:none}.show{flex-basis:24%}}
+/* clipboard */
+.menu{position:absolute;width:236px;background:var(--glass);border:1px solid var(--edge);border-radius:14px;padding:6px;box-shadow:0 10px 34px #060a1077;font-size:14.5px}
+.menu p{display:flex;align-items:center;gap:11px;height:36px;padding:0 10px;border-radius:9px}.menu p span{flex:1}.menu p kbd{font:13px Readex;color:var(--muted)}
+.menu .on{background:var(--accent);color:#fff}.menu .on kbd{color:#ffffffd0}.menu .no{opacity:.4}.menu hr{border:0;height:1px;background:var(--hair);margin:5px 8px}
+.toast{z-index:3;position:absolute;top:56px;left:50%;transform:translateX(-50%);background:var(--glass);border:1px solid var(--edge);border-radius:20px;height:40px;display:flex;align-items:center;gap:10px;padding:0 18px;box-shadow:0 8px 28px #060a1055}
+.toast svg{color:var(--ok)}
+.term{flex:1;background:#080C10;color:#d7dee4;padding:14px 16px;font:14px/21px ui-monospace,Menlo,monospace;position:relative}
+[data-theme=light] .term{background:#FBFCFD;color:#161D29}
+.ask{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(430px,100cqw - 28px);background:var(--window);border:1px solid var(--edge);border-radius:16px;padding:20px 22px;font:15px/22px Readex;color:var(--text);box-shadow:0 14px 44px #060a1099}
+.ask b{font-size:18px;font-weight:600}.ask pre{overflow:hidden;text-overflow:ellipsis;background:var(--code);border:1px solid var(--hair);border-radius:10px;padding:10px 12px;margin:12px 0;font:13px/20px ui-monospace,Menlo,monospace}
+.ask .row{display:flex;justify-content:flex-end;gap:8px}
+</style>
+<nav>
+ <button data-set="app=shot">لقطة الشاشة</button><button data-set="app=shot2">بعد الالتقاط</button><button data-set="app=images">عرض الصور</button><button data-set="app=editor">محرر النصوص</button><button data-set="app=calc">الآلة الحاسبة</button><button data-set="app=clip">الحافظة</button><i></i>
+ <button data-set="size=small">صغيرة</button><button data-set="size=normal">عادية</button><button data-set="size=half">نصف الشاشة</button><button data-set="size=full">مكبّرة</button><i></i>
+ <button data-set="theme=dark">داكن</button><button data-set="theme=light">فاتح</button><button data-set="lang=en">English</button><button data-set="lang=ar">العربية</button>
+</nav>
+<div id="fit"><div id="screen">
+ <div class="top"><span class="frame" id="frame"></span><b class="m">Sefar OS</b><span class="m" data-ar="التطبيقات">Applications</span><span class="m" data-ar="الأماكن">Places</span><span class="m" data-ar="النظام">System</span><i></i><span>EN</span><span class="num" data-ar="الثلاثاء 22 ديسمبر">Tue, Dec 22</span><span class="num">21:10</span></div>
+
+ <section class="app" id="shot">
+  <div class="win" style="left:236px;top:150px;width:624px;height:376px"><div class="bar"><span class="c"></span><img src="images.svg" alt=""><span data-ar="الصور">Images</span><span class="you" data-ar="أنت">YOU</span></div><div class="view" style="background:url(photo.jpg) center/cover"></div></div>
+  <div class="sel"><u style="left:-7px;top:-7px"></u><u style="right:-7px;top:-7px"></u><u style="left:-7px;bottom:-7px"></u><u style="right:-7px;bottom:-7px"></u><u style="left:346px;top:-7px"></u><u style="left:346px;bottom:-7px"></u><u style="left:-7px;top:212px"></u><u style="right:-7px;top:212px"></u><span class="size num" dir="ltr" id="dims"></span></div>
+  <div class="pill" style="left:50%;top:592px;transform:translateX(-50%)">
+   <span class="b t" data-i="screen" id="m-s" data-ar="الشاشة كلها">Whole screen</span><span class="b t" data-i="window" data-ar="نافذة">Window</span><span class="b t on" data-i="area" id="m-a" data-ar="منطقة">Area</span><span class="sep"></span>
+   <span class="b t" data-i="clock" data-ar="بلا انتظار">No delay</span><span class="b t" data-i="pointer" data-ar="بلا مؤشر">No pointer</span><span class="sep"></span><span class="b p" data-ar="التقط">Capture</span><span class="b" data-i="x"></span></div>
+ </section>
+ <section class="app" id="shot2">
+  <div class="win" style="left:236px;top:150px;width:624px;height:376px"><div class="bar"><span class="c"></span><img src="images.svg" alt=""><span data-ar="الصور">Images</span><span class="you" data-ar="أنت">YOU</span></div><div class="view" style="background:url(photo.jpg) center/cover"></div></div>
+  <div class="thumb"><div class="pic"></div><p data-ar="حُفظت في الصور">Saved in Pictures</p><div class="row"><span class="b r" data-ar="نسخ">Copy</span><span class="b r" data-ar="فتح">Open</span><span class="b r" data-ar="حذف">Delete</span></div></div>
+ </section>
+
+ <section class="app" id="images"><div class="win" style="left:150px;top:58px;width:980px;height:650px">
+  <div class="bar"><span class="c"></span><img src="images.svg" alt=""><span dir="ltr">tassili.png</span><span class="you" data-ar="أنت">YOU</span></div>
+  <div class="view"><div class="box"><img src="photo.jpg" alt="Tassili at sunset" id="photo"></div>
+   <div class="pill" style="bottom:16px"><span class="b" data-i="prev"></span><span class="b" data-i="next"></span><span class="sep"></span><span class="b" data-i="minus"></span><span class="b num" style="min-width:58px" id="zoom">44%</span><span class="b" data-i="plus"></span><span class="b on" data-i="fit"></span><span class="sep"></span><span class="b many" data-i="turn"></span><span class="b many" data-i="copy"></span><span class="b many" data-i="info"></span><span class="b few" data-i="more"></span></div></div>
+  <div class="film"><span style="background-image:url(wall-light.jpg)"></span><span style="background-image:url(wall-dark.jpg)"></span><span class="on" style="background-image:url(photo.jpg)"></span><span style="background-image:url(photo.jpg);background-position:0 0;background-size:260%"></span><span style="background-image:url(wall-dark.jpg);background-position:100% 60%;background-size:240%"></span><span style="background-image:url(photo.jpg);background-position:95% 80%;background-size:300%"></span></div>
+  <div class="foot num"><span dir="ltr">1710 × 919</span><span data-ar="2.1 ميغابايت">2.1 MB</span><i></i><span data-ar="3 من 6">3 of 6</span></div></div></section>
+
+ <section class="app" id="editor"><div class="win" style="left:190px;top:62px;width:900px;height:640px">
+  <div class="bar"><span class="c"></span><img src="editor.svg" alt=""><span dir="auto" data-ar="رحلة تاسيلي.txt">Tassili trip.txt</span><span style="width:8px;height:8px;border-radius:4px;background:var(--accent)"></span><span class="you" data-ar="أنت">YOU</span></div>
+  <div class="tools"><span class="b t" data-i="open" data-ar="فتح">Open</span><span class="b t r" data-i="save" data-ar="حفظ">Save</span><span class="sep"></span><span class="b" data-i="undo"></span><span class="b off" data-i="redo"></span><i></i><span class="b r find" style="width:230px;justify-content:flex-start;color:var(--muted);background:var(--field)" data-i="find" data-ar="ابحث في النص">Find in text</span><span class="b" data-i="more"></span></div>
+  <div class="page"><div>
+   <p dir="auto" data-ar="رحلة تاسيلي ناجر">Tassili n'Ajjer trip</p><p></p>
+   <p dir="auto" data-ar="نصل إلى جانت مساء الخميس، ونبيت قرب المطار.">We land in Djanet on Thursday evening and sleep near the airport.</p>
+   <p dir="auto" class="here" data-ar="|في الصباح نصعد مع الدليل إلى [هضبة سفار]، والمشي سبع ساعات.">|In the morning the guide takes us up to the [Sefar plateau], a seven hour walk.</p>
+   <p></p><p dir="auto" data-ar="ما نأخذه معنا:">What to bring:</p><p dir="auto" data-ar="- ماء ليومين">- water for two days</p><p dir="auto" data-ar="- حذاء مشي وقبعة">- walking shoes and a hat</p><p dir="auto" data-ar="- بطارية إضافية للكاميرا">- a spare camera battery</p><p></p></div></div>
+  <div class="foot num"><span data-ar="السطر 4، العمود 39">Line 4, column 58</span><span class="many" data-ar="9 أحرف محددة">13 characters selected</span><i></i><span data-ar="لم يُحفظ">Not saved</span><span class="many">UTF-8</span></div></div></section>
+
+ <section class="app" id="calc"><div class="win" style="left:464px;top:108px;width:354px;height:510px">
+  <div class="bar"><span class="c"></span><img src="calculator.svg" alt=""><span data-ar="الحاسبة">Calculator</span><span class="you" data-ar="أنت">YOU</span></div>
+  <div class="calc"><aside class="sums num"><h4><span data-ar="العمليات السابقة">History</span><svg class="i"><use href="#i-bin"/></svg></h4><p class="on">1 250 × 12<b>15 000</b></p><p>86.4 ÷ 3<b>28.8</b></p><p>0.1 + 0.2<b>0.3</b></p><p>4 500 − 725<b>3 775</b></p></aside><div class="pad"><div class="show num" dir="ltr"><s>1 250 × 12 = 15 000</s><em>15 000 ÷ 8</em><strong>1 875</strong></div>
+  <div class="keys num" dir="ltr"><span class="f">C</span><span class="f">±</span><span class="f">%</span><span class="o">÷</span><span>7</span><span>8</span><span>9</span><span class="o">×</span><span>4</span><span>5</span><span>6</span><span class="o">−</span><span>1</span><span>2</span><span>3</span><span class="o">+</span><span>0</span><span>.</span><span class="f" data-i="back"></span><span class="e">=</span></div></div></div></div></section>
+
+ <section class="app" id="clip">
+  <div class="win" style="left:70px;top:104px;width:560px;height:420px"><div class="bar"><span class="c"></span><img src="editor.svg" alt=""><span dir="auto" data-ar="ملاحظات.txt">Notes.txt</span><span class="you" data-ar="أنت">YOU</span></div>
+   <div class="page plain"><div><p dir="auto" data-ar="أمر من صفحة التثبيت:">From the install page:</p><p dir="ltr" style="font:14px/30px ui-monospace,Menlo,monospace"><mark>cd /tmp</mark></p><p dir="ltr" style="font:14px/30px ui-monospace,Menlo,monospace"><mark>http example.org/a.sr &gt; a.sr</mark></p></div></div></div>
+  <div class="menu" style="left:300px;top:262px"><p class="no" data-i="cut" data-k="Ctrl X" data-ar="قص">Cut</p><p class="on" data-i="copy" data-k="Ctrl C" data-ar="نسخ">Copy</p><p data-i="paste" data-k="Ctrl V" data-ar="لصق">Paste</p><hr><p data-i="all" data-k="Ctrl A" data-ar="تحديد الكل">Select all</p></div>
+  <div class="toast"><svg class="i"><use href="#i-ok"/></svg><span data-ar="نُسخ سطران">2 lines copied</span></div>
+  <div class="win" style="left:650px;top:170px;width:560px;height:420px"><div class="bar"><span class="c"></span><img src="../color-icons/terminal.svg" alt=""><span data-ar="الطرفية">Terminal</span><span class="you" data-ar="أنت">YOU</span></div>
+   <div class="term" dir="ltr">Type `help` for commands.<br>mimi@sefar:/$ <span class="caret"></span>
+    <div class="ask" id="ask"><b data-ar="لصق سطرين؟">Paste 2 lines?</b><p style="color:var(--soft);padding-top:4px" data-ar="قد تُنفَّذ كأوامر فور لصقها.">They may run as commands as soon as they are pasted.</p><pre dir="ltr">cd /tmp
+http example.org/a.sr &gt; a.sr</pre><div class="row"><span class="b r t" data-ar="إلغاء">Cancel</span><span class="b p" data-ar="لصق">Paste</span></div></div></div></div>
+ </section>
+
+ <div class="dock"><span><img src="../color-icons/launcher.svg" alt=""></span><span><img src="../color-icons/files.svg" alt=""></span><span><img src="../color-icons/terminal.svg" alt=""></span><span><img src="../color-icons/browser.svg" alt=""></span><span data-d="images"><img src="images.svg" alt=""></span><span data-d="editor"><img src="editor.svg" alt=""></span><span data-d="calc"><img src="calculator.svg" alt=""></span><span><img src="../color-icons/settings.svg" alt=""></span></div>
+</div></div>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="i-bin" viewBox="0 0 24 24"><path d="M4.500 7h15M9 7V4.500h6V7M6.500 7l1 12.500h9l1-12.500"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol><symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+<symbol id="i-back2" viewBox="0 0 24 24"><path d="M20 10h-6V4M4 14h6v6M14 10l6-6M10 14l-6 6"/></symbol><symbol id="i-grow" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4 4 20"/></symbol><symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M9 21h6"/></symbol>
+<symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.500"/><path d="M3 9h18"/></symbol><symbol id="i-area" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3.500 2"/></symbol><symbol id="i-pointer" viewBox="0 0 24 24"><path d="M6 4l12 8-5.500 1.200L10 19z"/></symbol>
+<symbol id="i-prev" viewBox="0 0 24 24"><path d="M14.500 5.500 8 12l6.500 6.500"/></symbol><symbol id="i-next" viewBox="0 0 24 24"><path d="M9.500 5.500 16 12l-6.500 6.500"/></symbol><symbol id="i-fit" viewBox="0 0 24 24"><rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="M8 12h8"/></symbol>
+<symbol id="i-turn" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.500-5.400L19 9M19 4v5h-5"/></symbol><symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 11v5M12 8v.1"/></symbol>
+<symbol id="i-open" viewBox="0 0 24 24"><path d="M3 18V6.500A1.500 1.500 0 0 1 4.500 5H9l2 2.500h8.500A1.500 1.500 0 0 1 21 9v9a1.500 1.500 0 0 1-1.500 1.500h-15A1.500 1.500 0 0 1 3 18z"/></symbol><symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7.500 10.500 12 15l4.500-4.500M4 19.500h16"/></symbol>
+<symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 4 9l4 4M4 9h10a5.500 5.500 0 0 1 0 11h-3"/></symbol><symbol id="i-redo" viewBox="0 0 24 24"><path d="M16 5l4 4-4 4M20 9H10a5.500 5.500 0 0 0 0 11h3"/></symbol>
+<symbol id="i-find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/></symbol><symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.1M12 12h.1M19 12h.1" stroke-width="3"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M9 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6-7zM11.500 9.500l5 5M16.500 9.500l-5 5"/></symbol>
+<symbol id="i-cut" viewBox="0 0 24 24"><circle cx="6.500" cy="17.500" r="2.500"/><circle cx="17.500" cy="17.500" r="2.500"/><path d="M8 15.500 17 4M16 15.500 7 4"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.500" y="8.500" width="12" height="12" rx="2"/><path d="M15.500 8.500v-3a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/></symbol>
+<symbol id="i-paste" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3.500h6V5M9 11h6M9 15h6"/></symbol><symbol id="i-all" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 3"/><path d="M8.500 12h7"/></symbol><symbol id="i-ok" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
+</defs></svg>
+<script>
+const root=document.documentElement,$$=q=>document.querySelectorAll(q),svg=n=>`<svg class="i" viewBox="0 0 24 24"><use href="#i-${n}"/></svg>`;
+for(const c of $$('.bar .c'))c.innerHTML=['x','minus','grow'].map(n=>`<span>${svg(n)}</span>`).join('');
+for(const e of $$('#screen [data-ar]'))e.dataset.en=e.textContent;
+function words(){
+ for(const e of $$('#screen [data-ar],#screen [data-i],#screen [data-en]')){
+  let t=e.dataset.ar?e.dataset[root.lang]:'';
+  if(e.matches('.here')){e.innerHTML=t.replace('|','').replace(/\[(.*)\]/,'<mark>$1</mark><span class="caret"></span>');continue}
+  e.innerHTML=(e.dataset.i?svg(e.dataset.i):'')+(t?`<span>${t}</span>`:'')+(e.dataset.k?`<kbd dir="ltr">${e.dataset.k}</kbd>`:'')}
+ // The desktop keeps its own places in Arabic; inside a window things turn round.
+ for(const e of $$('.bar,.calc,.tools,.foot,.page,.pill,.menu,.thumb,.toast,.top,.ask'))e.dir=root.lang==='ar'?'rtl':'ltr';
+ for(const e of $$('.bar,.view .pill'))e.dir='ltr'}
+// x, y, width, height on a 1280 x 800 screen. half: the desktop's snap; full: max_area(), its frame in the top bar.
+const[W,T]=(new URLSearchParams(location.search).get('screen')||'1280x800').split('x').map(Number),SC=document.querySelector('#screen');SC.style.width=W+'px';SC.style.height=T+'px';
+const H=[8,48,W/2-12,T-132],F=[0,40,W,T-40],R={images:{small:[[460,190,360,340]],normal:[[150,58,980,650]]},editor:{small:[[460,190,360,340]],normal:[[190,62,900,640]]},
+ calc:{small:[[490,150,300,400]],normal:[[463,108,354,510]]},clip:{small:[[140,110,380,330],[640,150,380,400]],normal:[[70,104,560,420],[650,170,560,420]],half:[H,[W/2+4,48,W/2-12,T-132]]}};
+function place(){const a=root.dataset.app,z=root.dataset.size,w=[...$$('#'+a+' .win')],full=z==='full'&&!!R[a];
+ document.querySelector('#screen').classList.toggle('maxed',full);
+ if(R[a])w.forEach((e,i)=>{const r=full?F:(R[a][z]||[H])[i];e.hidden=full&&i<w.length-1;e.style.display=e.hidden?'none':'';e.classList.toggle('max',full);[e.style.left,e.style.top,e.style.width,e.style.height]=r.map(n=>n+'px')});
+ if(full)document.querySelector('#frame').innerHTML=w.at(-1).querySelector('.bar').innerHTML.replace('#i-grow','#i-back2');
+ const m=document.querySelector('.menu').style;[m.left,m.top]={small:['250px','268px'],half:['330px','250px']}[z]||['300px','262px'];for(const e of $$('.menu,.toast'))e.style.display=full?'none':'';
+ for(const[i,on]of[['s',z==='full'],['a',z!=='full']])document.querySelector('#m-'+i).classList.toggle('on',on);
+ document.querySelector('#dims').textContent=z==='full'?W+' × '+T:'704 × 440';
+ document.querySelector('#zoom').textContent=Math.round(document.querySelector('#photo').offsetWidth/17.1)+'%'}
+function put(k,v){k==='lang'?root.lang=v:root.dataset[k]=v;words();place();
+ for(const b of $$('nav button')){const[a,c]=b.dataset.set.split('=');b.ariaPressed=String((a==='lang'?root.lang:root.dataset[a])===c)}
+ for(const d of $$('[data-d]'))d.className=root.dataset.app.startsWith(d.dataset.d)?'on':''}
+for(const b of $$('nav button'))b.onclick=()=>put(...b.dataset.set.split('='));
+function size(){const s=Math.min(innerWidth/W,(innerHeight-document.querySelector('nav').offsetHeight)/T,1.25);
+ document.querySelector('#screen').style.transform=`scale(${s})`;const f=document.querySelector('#fit').style;f.width=W*s+'px';f.height=T*s+'px'}
+addEventListener('resize',size);
+for(const p of new URLSearchParams(location.search))if(p[0]!=='screen')put(...p);
+put('app',root.dataset.app);size();
+</script>
+</html>

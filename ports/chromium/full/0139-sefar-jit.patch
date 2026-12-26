@@ -1,0 +1,122 @@
+--- a/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
+@@ -94,6 +94,15 @@
+   }
+ #endif
+ 
++#if defined(__sefar__)
++  // Memory for compiled code (Sefar's MAP_JIT); the kernel gives it only to
++  // a process that may compile.
++  if (accessibility.permissions ==
++      PageAccessibilityConfiguration::kInaccessibleWillJitLater) {
++    map_flags |= 0x40000000;
++  }
++#endif
++
+   void* ret = mmap(reinterpret_cast<void*>(hint), length, access_flag,
+                    map_flags, fd, 0);
+   if (ret == MAP_FAILED) {
+--- a/base/process/launch.h
++++ b/base/process/launch.h
+@@ -234,6 +234,9 @@
+   // Restrict the child before its first instruction. Only explicitly mapped
+   // descriptors survive, including standard input, output, and error.
+   bool sefar_worker = false;
++  // The worker may compile code while it runs, in memory each of its threads
++  // sees either writable or executable. For site processes only.
++  bool sefar_jit = false;
+ #endif
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+--- a/base/process/launch_posix.cc
++++ b/base/process/launch_posix.cc
+@@ -332,8 +332,11 @@
+                         static_cast<uint32_t>(dest)});
+   }
+   const long call = options.sefar_worker ? __NR_spawn_worker : __NR_spawn_fds;
++  // The top bit of a worker's count lets it compile.
++  const uint64_t count = mappings.size() |
++      (options.sefar_worker && options.sefar_jit ? uint64_t{1} << 63 : 0);
+   pid_t pid = static_cast<pid_t>(syscall(call, path.data(), path.size(),
+-      packed.data(), packed.size(), mappings.data(), mappings.size()));
++      packed.data(), packed.size(), mappings.data(), count));
+   if (pid < 0) {
+     return Process();
+   }
+--- a/gin/v8_initializer.cc
++++ b/gin/v8_initializer.cc
+@@ -51,6 +51,10 @@
+ #if BUILDFLAG(IS_FUCHSIA)
+ #include <lib/zx/vmar.h>
+ #endif
++#if BUILDFLAG(IS_SEFAR)
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
+ 
+ #if defined(V8_USE_EXTERNAL_STARTUP_DATA)
+ #if BUILDFLAG(IS_ANDROID)
+@@ -574,8 +578,11 @@
+   }
+   SetFlags(mode, js_command_line_flags);
+ #if BUILDFLAG(IS_SEFAR)
+-  // The native kernel enforces W^X. Match the standalone d8 interpreter.
+-  SetV8Flags("--jitless");
++  // Only a process the kernel lets compile may (a site's process). Ask it
++  // (JIT_VIEW, operation 2) rather than trust the command line.
++  if (syscall(88, 2L, 0L, 0L, 0L, 0L, 0L) != 1) {
++    SetV8Flags("--jitless");
++  }
+ #endif
+ 
+   v8::V8::InitializePlatform(V8Platform::Get());
+--- a/v8/src/base/build_config.h
++++ b/v8/src/base/build_config.h
+@@ -37,7 +37,9 @@
+ #define V8_HAS_PKU_JIT_WRITE_PROTECT V8_HAS_PKU_SUPPORT
+ 
+ // pthread_jit_write_protect is only available on arm64 Mac.
+-#if defined(V8_HOST_ARCH_ARM64) && defined(V8_OS_MACOS)
++// Sefar has the same per thread, through a system call.
++#if (defined(V8_HOST_ARCH_ARM64) && defined(V8_OS_MACOS)) || \
++    (defined(V8_HOST_ARCH_X64) && defined(V8_OS_SEFAR))
+ #define V8_HAS_PTHREAD_JIT_WRITE_PROTECT 1
+ #else
+ #define V8_HAS_PTHREAD_JIT_WRITE_PROTECT 0
+--- a/v8/src/base/platform/platform-posix.cc
++++ b/v8/src/base/platform/platform-posix.cc
+@@ -169,6 +169,12 @@
+     flags |= MAP_JIT;
+   }
+ #endif  // V8_OS_DARWIN
++#if V8_OS_SEFAR
++  // Memory for compiled code (Sefar's MAP_JIT).
++  if (access == OS::MemoryPermission::kNoAccessWillJitLater) {
++    flags |= 0x40000000;
++  }
++#endif  // V8_OS_SEFAR
+   return flags;
+ }
+ 
+--- a/v8/src/base/platform/platform-sefar.cc
++++ b/v8/src/base/platform/platform-sefar.cc
+@@ -1,4 +1,7 @@
+ // Copyright 2026 Sefar OS contributors. BSD-style license (see Chromium LICENSE).
++#include <sys/syscall.h>
++#include <unistd.h>
++
+ #include "src/base/platform/platform.h"
+ #include "src/base/platform/platform-posix-time.h"
+ 
+@@ -23,4 +26,11 @@
+   return std::nullopt;
+ }
+ 
++// JIT_VIEW: this thread writes compiled code (1) or runs it (0). A process
++// without such memory is refused, and nothing changes for it. A refusal
++// cannot pass unseen: the next write or call would fault.
++void SetJitWriteProtected(int enable) {
++  syscall(88, enable ? 0L : 1L, 0L, 0L, 0L, 0L, 0L);
++}
++
+ }  // namespace v8::base

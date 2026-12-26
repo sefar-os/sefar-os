@@ -1,0 +1,11 @@
+--- a/third_party/dav1d/libdav1d/src/thread.h
++++ b/third_party/dav1d/libdav1d/src/thread.h
+@@ -165,7 +165,7 @@
+     pthread_setname_np(pthread_self(), "%s", (void*)name);
+ }
+ 
+-#elif HAVE_PTHREAD_SETNAME_NP
++#elif HAVE_PTHREAD_SETNAME_NP && !defined(__sefar__)
+ 
+ static inline void dav1d_set_thread_name(const char *const name) {
+     pthread_setname_np(pthread_self(), name);

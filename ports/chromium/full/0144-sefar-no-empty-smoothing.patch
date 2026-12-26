@@ -1,0 +1,14 @@
+--- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
+@@ -1026,6 +1026,11 @@
+   if (use_multisampling) {
+     gl_->GetIntegerv(GL_MAX_SAMPLES_ANGLE, &max_sample_count);
+   }
++#if BUILDFLAG(IS_SEFAR)
++  // A device without samples smooths nothing: the page would only draw into
++  // a picture in between, and every picture be copied over the whole canvas.
++  use_multisampling = max_sample_count > 1;
++#endif
+ 
+   auto webgl_preferences = ContextProvider()->GetWebglPreferences();
+ 

@@ -1,0 +1,162 @@
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/mutex/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/mutex/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "sefar",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/condvar/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/condvar/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "sefar",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/once/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/once/mod.rs
+@@ -10,6 +10,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "sefar",
+         target_os = "linux",
+         target_os = "android",
+         all(target_family = "wasm", target_feature = "atomics"),
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/rwlock/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/rwlock/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "sefar",
+         target_os = "linux",
+         target_os = "android",
+         target_os = "freebsd",
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/thread_parking/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/thread_parking/mod.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         all(target_os = "windows", not(target_vendor = "win7")),
++        target_os = "sefar",
+         target_os = "linux",
+         target_os = "android",
+         all(target_family = "wasm", target_feature = "atomics"),
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/futex/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/sync/futex/mod.rs
+@@ -1,4 +1,40 @@
+ cfg_select! {
++    target_os = "sefar" => {
++        use crate::sync::atomic::Atomic;
++        use crate::time::Duration;
++
++        pub type Primitive = u32;
++        pub type SmallPrimitive = u32;
++        pub type SmallFutex = Atomic<u32>;
++        pub type Futex = Atomic<u32>;
++
++        // Sefar x86-64 FUTEX = 83. WAIT takes a relative timespec.
++        fn call(word: &Futex, op: usize, value: u32, timeout: Option<Duration>) -> isize {
++            let ts = timeout.map(|d| [d.as_secs().min(i64::MAX as u64), d.subsec_nanos() as u64]);
++            let addr = ts.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
++            let result: isize;
++            // SAFETY: the atomic and optional timespec live across the syscall.
++            unsafe {
++                core::arch::asm!("syscall", inlateout("rax") 83isize => result,
++                    in("rdi") word.as_ptr(), in("rsi") op, in("rdx") value as usize,
++                    in("r10") addr, in("r8") 0usize, in("r9") 0usize,
++                    out("rcx") _, out("r11") _, options(nostack));
++            }
++            result
++        }
++
++        pub fn futex_wait(word: &Futex, expected: u32, timeout: Option<Duration>) -> bool {
++            call(word, 0, expected, timeout) != -110
++        }
++
++        pub fn futex_wake(word: &Futex) -> bool {
++            call(word, 1, 1, None) > 0
++        }
++
++        pub fn futex_wake_all(word: &Futex) {
++            call(word, 1, i32::MAX as u32, None);
++        }
++    }
+     any(
+         target_os = "linux",
+         target_os = "android",
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/alloc/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/alloc/mod.rs
+@@ -64,7 +64,7 @@
+ }
+ 
+ cfg_select! {
+-    any(target_family = "unix", target_os = "wasi", target_os = "teeos", target_os = "trusty") => {
++    any(target_os = "sefar", target_family = "unix", target_os = "wasi", target_os = "teeos", target_os = "trusty") => {
+         mod unix;
+         use unix as imp;
+     }
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/alloc/unix.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/alloc/unix.rs
+@@ -1,4 +1,16 @@
+ use super::{MIN_ALIGN, realloc_fallback};
++
++#[cfg(target_os = "sefar")]
++mod libc {
++    pub use core::ffi::c_void;
++    unsafe extern "C" {
++        pub fn malloc(size: usize) -> *mut c_void;
++        pub fn calloc(n: usize, size: usize) -> *mut c_void;
++        pub fn free(ptr: *mut c_void);
++        pub fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void;
++        pub fn posix_memalign(out: *mut *mut c_void, align: usize, size: usize) -> i32;
++    }
++}
+ use crate::alloc::Layout;
+ use crate::ptr;
+ 
+--- a/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/io/error/mod.rs
++++ b/third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/io/error/mod.rs
+@@ -1,4 +1,36 @@
+ cfg_select! {
++    target_os = "sefar" => {
++        use crate::io::ErrorKind;
++        use crate::fmt;
++
++        pub fn errno() -> i32 {
++            unsafe extern "C" { fn __errno_location() -> *mut i32; }
++            // SAFETY: relibc provides the current thread's errno cell.
++            unsafe { *__errno_location() }
++        }
++
++        pub fn is_interrupted(code: i32) -> bool { code == 4 }
++
++        pub fn decode_error_kind(code: i32) -> ErrorKind {
++            match code {
++                2 => ErrorKind::NotFound,
++                4 => ErrorKind::Interrupted,
++                11 => ErrorKind::WouldBlock,
++                12 => ErrorKind::OutOfMemory,
++                1 | 13 => ErrorKind::PermissionDenied,
++                17 => ErrorKind::AlreadyExists,
++                22 => ErrorKind::InvalidInput,
++                32 => ErrorKind::BrokenPipe,
++                38 | 95 => ErrorKind::Unsupported,
++                110 => ErrorKind::TimedOut,
++                _ => ErrorKind::Uncategorized,
++            }
++        }
++
++        pub fn format_error(code: i32, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++            write!(f, "Sefar error {code}")
++        }
++    }
+     target_os = "hermit" => {
+         mod hermit;
+         pub use hermit::*;

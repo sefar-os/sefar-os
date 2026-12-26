@@ -1,0 +1,24 @@
+--- a/base/check.cc
++++ b/base/check.cc
+@@ -286,6 +286,21 @@
+   auto* const log_message = new DCheckLogMessage(location);
+   log_message->stream() << "DCHECK failed: " << condition
+                         << kCheckFailureMessageSeparator;
++#if BUILDFLAG(IS_SEFAR) && defined(DCHECK_ALWAYS_ON)
++  // Sefar has no backtrace(): print return addresses for the link map
++  // (SEFAR_LINK_MAP=1), like the CHECK failure path below.
++  struct Frames {
++    std::ostream* output;
++    unsigned left;
++  } frames{&log_message->stream(), 40};
++  log_message->stream() << "[pcs";
++  _Unwind_Backtrace([](_Unwind_Context* ctx, void* arg) {
++    auto& f = *static_cast<Frames*>(arg);
++    *f.output << ' ' << reinterpret_cast<void*>(_Unwind_GetIP(ctx));
++    return --f.left ? _URC_NO_REASON : _URC_END_OF_STACK;
++  }, &frames);
++  log_message->stream() << "] ";
++#endif
+   return CheckError(log_message);
+ }
+ 

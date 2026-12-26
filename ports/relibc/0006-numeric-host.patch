@@ -1,0 +1,17 @@
+--- a/src/header/netdb/mod.rs
++++ b/src/header/netdb/mod.rs
+@@ -582,10 +582,11 @@
+     });
+     let node = str::from_utf8(node_cstr.to_bytes()).map_err(|_| AddrInfoErr::EAI_NONAME)?;
+ 
+-    let lookuphost = if ai_flags & AI_NUMERICHOST > 0 {
+-        let s_addr = parse_ipv4_string(node).ok_or(AddrInfoErr::EAI_NONAME)?;
+-
++    // Numeric addresses do not need an active interface or DNS server.
++    let lookuphost = if let Some(s_addr) = parse_ipv4_string(node) {
+         vec![in_addr { s_addr }]
++    } else if ai_flags & AI_NUMERICHOST != 0 {
++        return Err(AddrInfoErr::EAI_NONAME);
+     } else {
+         match lookup_host(node) {
+             Ok(hosts) => hosts,

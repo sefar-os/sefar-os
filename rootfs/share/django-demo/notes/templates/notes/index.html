@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Django on Sefar OS</title></head>
+<body>
+  <h1>Django on Sefar OS</h1>
+  <p>Served by Django {{ django }} on {{ system }}.</p>
+  <ul>
+  {% for note in notes %}<li>{{ note.text }}</li>
+  {% empty %}<li>No notes yet.</li>
+  {% endfor %}
+  </ul>
+  <p>{{ notes|length }} note{{ notes|length|pluralize }}.</p>
+</body>
+</html>

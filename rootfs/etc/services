@@ -1,0 +1,5 @@
+# Services started by init at boot and restarted if they exit.
+# name   program        arguments...
+httpd    /bin/httpd     80
+timesync /bin/timesync
+wifi     /bin/wifi      --auto

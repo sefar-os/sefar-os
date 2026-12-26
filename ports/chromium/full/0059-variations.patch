@@ -1,0 +1,22 @@
+--- a/components/variations/proto/study.proto
++++ b/components/variations/proto/study.proto
+@@ -245,6 +245,8 @@
+     PLATFORM_ANDROID_WEBVIEW = 6;
+     PLATFORM_ANDROID_DESKTOP = 10;
+     PLATFORM_FUCHSIA = 7;
++    // Local platform ID for Sefar Browser. Keep upstream assignments intact.
++    PLATFORM_SEFAR = 10000;
+     // PLATFORM_ANDROID_WEBLAYER was sunsetted and reserved.
+     // Tracking bug: b/305377215
+     reserved 8;
+--- a/components/variations/client_filterable_state.cc
++++ b/components/variations/client_filterable_state.cc
+@@ -138,6 +138,8 @@
+   return base::android::device_info::is_desktop()
+              ? Study::PLATFORM_ANDROID_DESKTOP
+              : Study::PLATFORM_ANDROID;
++#elif BUILDFLAG(IS_SEFAR)
++  return Study::PLATFORM_SEFAR;
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return Study::PLATFORM_FUCHSIA;
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SOLARIS)

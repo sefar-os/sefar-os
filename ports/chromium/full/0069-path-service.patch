@@ -1,0 +1,50 @@
+--- a/base/base_paths_posix.cc
++++ b/base/base_paths_posix.cc
+@@ -19,7 +19,9 @@
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/logging.h"
++#if !BUILDFLAG(IS_SEFAR)
+ #include "base/nix/xdg_util.h"
++#endif
+ #include "base/notreached.h"
+ #include "base/path_service.h"
+ #include "base/posix/sysctl.h"
+@@ -88,6 +90,16 @@
+                   << "Try running from your chromium/src directory.";
+       return false;
+     }
++#if BUILDFLAG(IS_SEFAR)
++    case DIR_USER_DESKTOP:
++    case DIR_CACHE: {
++      const char* home = getenv("HOME");
++      if (!home || !FilePath(home).IsAbsolute())
++        return false;
++      *result = FilePath(home).Append(key == DIR_CACHE ? ".cache" : "Desktop");
++      return true;
++    }
++#else
+     case DIR_USER_DESKTOP:
+       *result = nix::GetXDGUserDirectory("DESKTOP", "Desktop");
+       return true;
+@@ -98,6 +110,7 @@
+       *result = cache_dir;
+       return true;
+     }
++#endif
+   }
+   return false;
+ }
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1835,6 +1835,10 @@
+     }
+   }
+ 
++  if (is_sefar) {
++    sources += [ "base_paths_posix.cc" ]
++  }
++
+   if (is_linux || is_chromeos) {
+     sources += [
+       "base_paths_posix.cc",

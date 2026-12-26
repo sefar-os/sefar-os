@@ -1,0 +1,16 @@
+--- a/third_party/litert/src/litert/cc/internal/litert_shared_library.h
++++ b/third_party/litert/src/litert/cc/internal/litert_shared_library.h
+@@ -301,8 +301,13 @@
+         }
+         break;
+       case HandleKind::kRtldNext:
++#if defined(__sefar__)
++        return Error(Status::kErrorDynamicLoading,
++                     "Sefar static binaries do not support RTLD_NEXT");
++#else
+         lib.handle_ = RTLD_NEXT;
+         break;
++#endif
+       case HandleKind::kRtldDefault:
+         lib.handle_ = RTLD_DEFAULT;
+         break;

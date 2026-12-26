@@ -1,0 +1,32 @@
+--- a/third_party/dawn/src/dawn/common/SystemUtils.cpp
++++ b/third_party/dawn/src/dawn/common/SystemUtils.cpp
+@@ -37,7 +37,7 @@
+ #include <charconv>
+ #include <memory>
+ #include <vector>
+-#elif DAWN_PLATFORM_IS(LINUX)
++#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(SEFAR)
+ #include <dlfcn.h>
+ #include <limits.h>
+ #include <unistd.h>
+@@ -121,7 +121,7 @@
+ std::optional<std::string> GetExecutablePath() {
+     return GetHModulePath(nullptr);
+ }
+-#elif DAWN_PLATFORM_IS(LINUX)
++#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(SEFAR)
+ std::optional<std::string> GetExecutablePath() {
+     std::array<char, PATH_MAX> path = {};
+     ssize_t result = readlink("/proc/self/exe", path.data(), PATH_MAX - 1);
+@@ -199,6 +199,11 @@
+     const HMODULE module = reinterpret_cast<HMODULE>(&__ImageBase);
+     return GetHModulePath(module);
+ #endif
++}
++#elif DAWN_PLATFORM_IS(SEFAR)
++std::optional<std::string> GetModulePath() {
++    // Dawn is linked into the Sefar executable.
++    return GetExecutablePath();
+ }
+ #elif DAWN_PLATFORM_IS(FUCHSIA)
+ std::optional<std::string> GetModulePath() {

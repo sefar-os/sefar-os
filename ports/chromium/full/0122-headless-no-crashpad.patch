@@ -1,0 +1,29 @@
+--- a/headless/BUILD.gn
++++ b/headless/BUILD.gn
+@@ -484,7 +484,7 @@
+     ]
+   }
+ 
+-  if (!is_fuchsia) {
++  if (!is_fuchsia && !is_sefar) {
+     sources += [
+       "lib/headless_crash_reporter_client.cc",
+       "lib/headless_crash_reporter_client.h",
+@@ -812,7 +812,7 @@
+     "//v8",
+   ]
+ 
+-  if (!is_fuchsia) {
++  if (!is_fuchsia && !is_sefar) {
+     deps += [ "//components/crash/core/app" ]
+   }
+ 
+@@ -940,7 +940,7 @@
+     ]
+   }
+ 
+-  if (!is_fuchsia) {
++  if (!is_fuchsia && !is_sefar) {
+     deps += [ "//components/crash/core/app" ]
+   }
+ 
