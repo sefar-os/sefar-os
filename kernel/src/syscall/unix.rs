@@ -300,10 +300,14 @@ impl Unix {
                         let at = q.sent;
                         q.batches.push_back((at, fds));
                     }
+                    let was_empty = q.bytes.is_empty();
                     q.bytes.extend(&data[..n]);
                     q.sent += n as u64;
                     drop(q);
-                    crate::sched::io_event();
+                    // Only an empty queue can have blocked readers.
+                    if was_empty {
+                        crate::sched::io_event();
+                    }
                     return Ok(n);
                 }
             }
@@ -335,6 +339,7 @@ impl Unix {
                     let first = n.min(a.len());
                     buf[..first].copy_from_slice(&a[..first]);
                     buf[first..n].copy_from_slice(&b[..n - first]);
+                    let was_full = q.bytes.len() == CAPACITY;
                     q.bytes.drain(..n);
                     q.read += n as u64;
                     let mut fds = Vec::new();
@@ -344,7 +349,11 @@ impl Unix {
                         q.count -= fds.len();
                     }
                     drop(q);
-                    crate::sched::io_event();
+                    // A writer blocks only on a full queue. Avoid waking
+                    // unrelated epoll waiters after every small IPC read.
+                    if was_full {
+                        crate::sched::io_event();
+                    }
                     return Ok((n, fds));
                 }
                 if q.closed || buf.is_empty() {
@@ -361,6 +370,9 @@ impl Unix {
 }
 
 impl FileObj for Unix {
+    fn reports_ready(&self) -> bool {
+        !matches!(&*self.state.lock(), State::New)
+    }
     /// Plain reads drop any descriptors sent with the bytes (as Linux).
     fn read(&self, buf: &mut [u8]) -> KResult<usize> {
         self.recv(buf).map(|(n, _)| n)

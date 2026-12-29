@@ -9,13 +9,14 @@ use super::*;
 
 /// 3DSTATE commands (opcode 0 or 1, then the number), the words after the
 /// first, all from the tables of volume 2a.
-const STATES: [(u32, usize); 58] = [
+const STATES: [(u32, usize); 59] = [
     (0x04, 2),  // CLEAR_PARAMS
     (0x05, 7),  // DEPTH_BUFFER
     (0x06, 4),  // STENCIL_BUFFER
     (0x07, 4),  // HIER_DEPTH_BUFFER
     (0x08, 4),  // VERTEX_BUFFERS, one
     (0x09, 6),  // VERTEX_ELEMENTS, three
+    (0x0a, 4),  // INDEX_BUFFER, for programs
     (0x0c, 1),  // VF
     (0x0d, 1),  // MULTISAMPLE
     (0x0e, 1),  // CC_STATE_POINTERS
@@ -70,18 +71,57 @@ const STATES: [(u32, usize); 58] = [
     (0x11c, 8), // SAMPLE_PATTERN
 ];
 
-fn bits(v: u32, high: u32, low: u32) -> u32 {
+pub(super) fn bits(v: u32, high: u32, low: u32) -> u32 {
     (v >> low) & (u32::MAX >> (31 - (high - low)))
 }
 
 impl Card {
     pub(super) fn render(&mut self, mut w: &[u32]) {
-        let mut state: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut state: HashMap<u32, Vec<u32>> = HashMap::default();
         let mut base: Option<Vec<u32>> = None;
         let (mut anew, mut pipeline, mut drawn, mut empty) = (false, false, false, false);
+        let (mut fenced, mut switching) = (false, true);
+        // All commands, and the elements that were said to be one a corner.
+        let (mut list, mut each): (Vec<Vec<u32>>, Vec<u32>) = Default::default();
         while let Some(&op) = w.first() {
             if op == 0 {
                 w = &w[1..];
+                continue;
+            }
+            // Commands of the engine itself (volume 2a, "MI_...").
+            if op >> 29 == 0 {
+                let long = match op {
+                    0x0400_0000 | 0x0400_0001 => {
+                        switching = op & 1 == 1;
+                        1
+                    }
+                    // MI_SET_CONTEXT, then an empty one.
+                    0x0c00_0000 => {
+                        assert!(!switching && w[2] == 0);
+                        assert_eq!(w[1] & 0xfff, 1 << 8 | 1, "something is read back");
+                        assert_eq!(self.plain(0x229c) >> 15 & 1, 0);
+                        for page in 0..19 {
+                            let at = (w[1] & !0xfff) + page * PAGE;
+                            assert_eq!(self.read(at), 0, "somebody's page");
+                        }
+                        self.regs.insert(0x2180, w[1] & !0xfff | 1);
+                        3
+                    }
+                    // MI_LOAD_REGISTER_IMM
+                    0x1100_0001 => {
+                        assert!(anew || self.halves != 0, "work before it goes on");
+                        assert!((0x2270..0x2290).contains(&w[1]) && w[1] % 4 == 0);
+                        self.directory(w[1], w[2], true);
+                        anew = false;
+                        3
+                    }
+                    _ => panic!("unknown command {op:#x}"),
+                };
+                if self.hang_now {
+                    return;
+                }
+                list.push(w[..long].to_vec());
+                w = &w[long..];
                 continue;
             }
             assert_eq!(op >> 29, 3, "{op:#x}");
@@ -100,6 +140,13 @@ impl Card {
                     if f >> 18 & 1 == 1 {
                         assert!(stall == 1 && post != 0, "addresses stay");
                         self.remembered.clear();
+                        if self.ill != Ill::Remembers && !self.remembers {
+                            self.private_remembered.clear();
+                        }
+                    }
+                    // "Texture Cache Invalidation Enable".
+                    if f >> 10 & 1 == 1 && !self.keeps_texels {
+                        self.texels.clear();
                     }
                     if f >> 4 & 1 == 1 {
                         assert!(empty && post == 1, "vertices are not forgotten");
@@ -112,8 +159,16 @@ impl Card {
                         if drawn {
                             assert!(stall == 1 && f >> 12 & 1 == 1, "pixels may be missing");
                         }
-                        self.put(d[1], d[3]);
-                        self.put(d[1] + 4, d[4]);
+                        fenced = true;
+                        let elsewhere = self.ill == Ill::PrivateFence;
+                        for (n, v) in [d[3], d[4]].into_iter().enumerate() {
+                            let at = d[1] + n as u32 * 4;
+                            if elsewhere {
+                                self.paint(at, v);
+                            } else {
+                                self.put(at, v);
+                            }
+                        }
                     }
                     empty = f == 0;
                 }
@@ -137,46 +192,78 @@ impl Card {
                     } else {
                         let known = STATES.iter().find(|s| s.0 == id);
                         let (_, len) = known.unwrap_or_else(|| panic!("state {id:#x}"));
-                        assert_eq!(d.len(), *len, "length of {id:#x}");
+                        // Two words for each element there is.
+                        let elements = id == 0x09 && d.len() % 2 == 0;
+                        assert!(d.len() == *len || elements, "length of {id:#x}");
                     }
                     if id == 0x49 {
-                        assert_eq!((d[0] >> 8 & 1, d[1]), (0, 0));
+                        assert_eq!((d[0] >> 8, d[1]), (0, 0));
+                        each.push(d[0]);
                     }
                     state.insert(id, d.to_vec());
                 }
                 (3, 3, 0) => {
                     assert!(anew && pipeline, "old state may be used");
+                    // Eight pixels at once: programs of others.
+                    let programs = state.get(&0x20).is_some_and(|ps| ps[5] & 1 != 0);
                     for (id, _) in STATES {
-                        assert!(state.contains_key(&id), "state {id:#x} was not sent");
+                        let unused = id == 0x0a && !programs;
+                        let sent = unused || state.contains_key(&id);
+                        assert!(sent, "state {id:#x} was not sent");
                     }
                     assert_eq!(long, 7);
-                    assert_eq!(d, [state[&0x4b][0], 3, 0, 1, 0, 0]);
-                    self.primitive(&state, base.as_ref().expect("no bases"));
+                    let elements = state[&0x09].len() as u32 / 2;
+                    assert!((0..elements).eq(each.iter().copied()), "{each:?}");
+                    // Volume 16, 0556: or a depth test may never end.
+                    assert_eq!(self.plain(0x7004) >> 6 & 1, 1);
+                    if self.needs_context && self.plain(0x2180) & 1 == 0 {
+                        self.hang_now = true;
+                        return;
+                    }
+                    let base = base.as_ref().expect("no bases");
+                    if !programs {
+                        assert_eq!(d, [state[&0x4b][0], 3, 0, 1, 0, 0]);
+                    }
+                    if self.stuck_inside() || programs && !self.programs(&state, base, d) {
+                        self.hang_now = true;
+                        return;
+                    }
+                    if !programs {
+                        self.primitive(&state, base);
+                    }
                     drawn = true;
                 }
                 _ => panic!("unknown command {op:#x}"),
             }
+            list.push(w[..long].to_vec());
             w = &w[long..];
         }
-        assert!(drawn);
+        assert!(fenced && switching);
+        if drawn {
+            self.time.set(self.time.get() + self.pace);
+            if let Some(all) = &mut self.lists {
+                all.push(list);
+            }
+        }
+    }
+
+    /// As the engine's drawing reads and writes: by the private tables, if
+    /// they count.
+    pub(super) fn seen(&mut self, at: u32) -> u32 {
+        let Some((p, i)) = self.drawn(at) else {
+            return 0;
+        };
+        self.memory.get(&p).map_or(0, |m| m[i])
+    }
+    pub(super) fn paint(&mut self, at: u32, v: u32) {
+        if let Some((p, i)) = self.drawn(at) {
+            self.memory.entry(p).or_insert([0; 1024])[i] = v;
+        }
     }
 
     fn primitive(&mut self, state: &HashMap<u32, Vec<u32>>, base: &[u32]) {
         let s = |id: u32| state[&id].as_slice();
-        // Vertex memory: constants first (2 KiB units), then corners (8
-        // KiB units, 64-byte rows), in half of 768 KiB.
-        let ways = self.plain(0x7034);
-        assert_eq!((bits(ways, 7, 1), bits(ways, 31, 25)), (48, 48), "ways");
-        let constants = bits(s(0x116)[0], 20, 16) * 2 + bits(s(0x116)[0], 5, 0) * 2;
-        let vs = s(0x30)[0];
-        let (from, rows, count) = (bits(vs, 31, 25) * 8, bits(vs, 24, 16) + 1, vs & 0xffff);
-        assert!(constants <= 32 && from >= constants);
-        assert!((64..=1856).contains(&count) && count % 8 == 0);
-        let to = from * 1024 + count * rows * 64;
-        assert!(to <= 384 << 10);
-        for id in 0x31..0x34 {
-            assert!(bits(s(id)[0], 31, 25) * 8192 >= to && s(id)[0] & 0xffff == 0);
-        }
+        let rows = self.places(state).1 / 64;
         // Everything between corners and pixels is off.
         for id in [
             0x10, 0x11, 0x1b, 0x1c, 0x1d, 0x1e, 0x15, 0x16, 0x17, 0x19, 0x1a,
@@ -186,7 +273,9 @@ impl Card {
         for id in [0x4a, 0x0c, 0x4c, 0x4e, 0x52, 0x06, 0x07, 0x0d, 0x119] {
             assert!(s(id).iter().all(|&v| v == 0), "{id:#x}");
         }
-        assert_eq!(s(0x12)[1] >> 31, 0, "clipping");
+        // Neither cut nor divided by w: "3DSTATE_CLIP" then wants all let
+        // through.
+        assert_eq!(s(0x12)[1], 1 << 9 | 4 << 13, "clipping");
         assert_eq!(s(0x13)[0] >> 1 & 1, 0, "coordinates are changed");
         assert!((1..2048).contains(&(s(0x13)[2] & 0x7ff)), "point width");
         assert_eq!(bits(s(0x05)[0], 31, 29), 7, "a depth buffer");
@@ -211,7 +300,7 @@ impl Card {
                 if control.contains(&1) {
                     assert_eq!(bits(e[0], 24, 16), 0xf6, "not two 16-bit numbers");
                     assert!(source + 4 <= vb[3], "past the buffer");
-                    word = self.read(vb[1] + source);
+                    word = self.seen(vb[1] + source);
                 }
                 for (n, c) in control.into_iter().enumerate() {
                     entry.push(match c {
@@ -235,10 +324,10 @@ impl Card {
         // The picture.
         let (binding, ps) = (s(0x2a)[0], s(0x20));
         assert_eq!(binding & !0xffe0, 0);
-        let surface = self.read((base[3] & !0xfff) + binding);
+        let surface = self.seen((base[3] & !0xfff) + binding);
         assert_eq!(surface % 64, 0);
         let v: Vec<u32> = (0..16)
-            .map(|i| self.read((base[3] & !0xfff) + surface + i * 4))
+            .map(|i| self.seen((base[3] & !0xfff) + surface + i * 4))
             .collect();
         assert_eq!((bits(v[0], 31, 29), bits(v[0], 26, 18)), (1, 0xc0));
         assert_eq!(bits(v[0], 13, 12), 0, "tiled");
@@ -262,7 +351,7 @@ impl Card {
         // Blending: the same said twice.
         let at = (base[5] & !0xfff) + (s(0x24)[0] & !63);
         assert_eq!((s(0x24)[0] & 1, s(0x0e)[0] & 1), (1, 1));
-        let (common, low, high) = (self.read(at), self.read(at + 4), self.read(at + 8));
+        let (common, low, high) = (self.seen(at), self.seen(at + 4), self.seen(at + 8));
         assert_eq!((common, high), (0, 3));
         let ps_blend = s(0x4d)[0];
         assert_eq!(ps_blend >> 30, 1, "no picture is written");
@@ -277,14 +366,14 @@ impl Card {
             assert_eq!(same, [3, 0x13, 3, 0x13]);
         }
         let depths = (base[5] & !0xfff) + s(0x23)[0];
-        let range = [self.read(depths), self.read(depths + 4)].map(f32::from_bits);
+        let range = [self.seen(depths), self.seen(depths + 4)].map(f32::from_bits);
         assert!(range[0] < 0.0 && range[1] > 1.0);
         let dynamic = base[5] & !0xfff;
         let (extent, cut) = (dynamic + s(0x21)[0], dynamic + s(0x0f)[0]);
         assert_eq!((s(0x21)[0] % 64, s(0x0f)[0] % 32), (0, 0));
-        let extent = [48, 52, 56, 60].map(|n| f32::from_bits(self.read(extent + n)));
+        let extent = [48, 52, 56, 60].map(|n| f32::from_bits(self.seen(extent + n)));
         assert_eq!(extent, [0.0, w as f32, 0.0, h as f32]);
-        let cut = [self.read(cut), self.read(cut + 4)];
+        let cut = [self.seen(cut), self.seen(cut + 4)];
         assert_eq!(cut, [0, (h - 1) << 16 | (w - 1)]);
         // Pixels whose middle is inside.
         let [a, b, c] = corners[..] else { panic!() };
@@ -309,7 +398,7 @@ impl Card {
                     continue;
                 }
                 let at = v[8] + y * line + x * 4;
-                let old = if blend { self.read(at) } else { 0 };
+                let old = if blend { self.seen(at) } else { 0 };
                 let mut new = 0;
                 for (n, shift) in [16, 8, 0, 24].into_iter().enumerate() {
                     let there = (old >> shift & 255) as f32 / 255.0;
@@ -323,7 +412,7 @@ impl Card {
                 if blend {
                     new = new & 0xff_ffff | old & 0xff00_0000;
                 }
-                self.put(at, new);
+                self.paint(at, new);
             }
         }
         if let Some(at) = self.wrong_tint {
@@ -334,9 +423,9 @@ impl Card {
     /// Run a pixel program of constants: volume 7, "Execution Unit
     /// Instruction Format". Returns red, green, blue, opacity.
     fn program(&mut self, mut at: u32) -> [f32; 4] {
-        let mut registers: HashMap<u32, f32> = HashMap::new();
+        let mut registers: HashMap<u32, f32> = HashMap::default();
         for _ in 0..16 {
-            let i: Vec<u32> = (0..4).map(|n| self.read(at + n * 4)).collect();
+            let i: Vec<u32> = (0..4).map(|n| self.seen(at + n * 4)).collect();
             at += 16;
             // Fields by their place in the 128 bits.
             let f = |high: u32, low: u32| bits(i[low as usize / 32], high % 32, low % 32);
@@ -348,6 +437,9 @@ impl Card {
                     assert_eq!((f(36, 35), f(40, 37), f(62, 61)), (1, 7, 1));
                     assert_eq!((f(42, 41), f(46, 43)), (3, 7), "not a float number");
                     assert_eq!((f(52, 48), f(63, 63), f(27, 24)), (0, 0, 0));
+                    // "Non-present Operands": the null register, and of the
+                    // kind of the first.
+                    assert_eq!((f(90, 89), f(94, 91)), (0, 7), "the other source");
                     for n in 0..2 {
                         registers.insert(f(60, 53) + n, f32::from_bits(i[3]));
                     }
@@ -505,7 +597,7 @@ fn copies_do_not_depend_on_drawing() {
     c.hang_drawing = true;
     c.hang_spreads = true;
     let mut e = Engine::start(&mut c, OURS).unwrap();
-    assert!(e.draws.is_err() && c.resets == 1 && !c.hang);
+    assert!(e.draws.is_err() && !c.restarts.is_empty() && !c.hang);
     c.give(&mut e, 800, 600);
     e.present(&mut c, surface(800, 600), r).unwrap();
     let mut c = Card::new(800, 600);

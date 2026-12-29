@@ -3,6 +3,10 @@
 
 use super::*;
 use crate::Ui;
+pub(super) const READING: u32 = 7272;
+pub(crate) fn reading(level: usize) {
+    gui::reading_font(include_bytes!("reading.font"), level);
+}
 const SEARCH: u32 = 7200;
 const UP: u32 = 7201;
 const DOWN: u32 = 7202;
@@ -34,6 +38,10 @@ pub(super) const RATE: u32 = 7258;
 pub(super) const USE: u32 = 7264;
 pub(super) const HAVE: u32 = 7268;
 pub(super) const DARK: u32 = 7228;
+pub(super) const REST: u32 = 7280;
+pub(super) const ALLOW_NET: u32 = 7281;
+pub(super) const ALLOW_SPAWN: u32 = 7282;
+pub(super) const ONCE_NET: u32 = 7283;
 pub(super) const LID: u32 = 7229;
 /// Open window `code - OPEN` of the desktop.
 pub(super) const OPEN: u32 = 7300;
@@ -116,6 +124,7 @@ pub(super) const INDEX: &[(u32, &str, &str)] = &[
     (9, "Quiet every night", "الهدوء كل ليلة"),
     (9, "A USB drive was connected", "توصيل فلاشة أو قرص USB"),
     (9, "Notices from apps", "إشعارات التطبيقات"),
+    (10, "Text size", "حجم النص"),
     (10, "More contrast", "تباين أعلى"),
     (10, "Less motion", "حركة أقل"),
     (10, "No see-through glass", "بلا زجاج شفاف"),
@@ -171,6 +180,8 @@ pub(super) struct One {
     pub developer: String,
     /// The fingerprint of the key it is signed with.
     pub key: String,
+    pub grant: String,
+    pub rights: u64,
     pub size: u64,
     /// What it keeps in the home, where that is known.
     pub data: Option<u64>,
@@ -189,6 +200,7 @@ pub struct Preferences {
     pub(super) test: String,
     pub(crate) active: u64,
     pub(super) delay: u64,
+    pub(crate) reading: usize,
     pub(crate) contrast: bool,
     pub(crate) reduced: bool,
     pub(super) dnd: bool,
@@ -225,6 +237,9 @@ pub struct Preferences {
     pub(crate) photo: bool,
     pub(super) error: bool,
     pub(super) system: super::system_cfg::System,
+    /// Capability masks keyed by user, package and signer.
+    grants: Vec<(String, u64)>,
+
     /// The apps that told something once, and whether they may.
     pub(super) tellers: Vec<(String, bool)>,
     /// What they told since the start, the last few.
@@ -251,6 +266,7 @@ impl Preferences {
         let step = |k: &str| number(k).filter(|n| *n < 5).unwrap_or(2) as usize;
         Self {
             active: os::uptime_ms(),
+            reading: number("reading").filter(|n| *n <= 3).unwrap_or(0) as usize,
             contrast: has("contrast=1"),
             reduced: has("reduced=1"),
             dnd: has("dnd=1"),
@@ -293,6 +309,15 @@ impl Preferences {
             reverse: has("reverse_scroll=1"),
             twelve: has("clock12=1"),
             seconds: has("seconds=1"),
+            grants: data
+                .lines()
+                .filter_map(|l| {
+                    let (key, v) = l.strip_prefix("grant.")?.split_once('=')?;
+                    let mask = v.parse::<u64>().ok()?;
+                    (key.len() <= 256 && mask & !(os::cap::SPAWN | os::cap::NET) == 0)
+                        .then(|| (key.into(), mask))
+                })
+                .collect(),
             tellers: data
                 .lines()
                 .filter_map(|line| line.strip_prefix("notices.")?.rsplit_once('='))
@@ -348,7 +373,8 @@ impl Preferences {
     }
     pub(crate) fn text(&self) -> String {
         let mut text = format!(
-            "\ncontrast={}\nreduced={}\ndnd={}\nquiet_night={}\nquiet_from={}\nquiet_until={}\nidle={}\nauto_theme={}\nquiet_usb={}\npointer_speed={}\nreverse_scroll={}\nclock12={}\nseconds={}\n",
+            "\nreading={}\ncontrast={}\nreduced={}\ndnd={}\nquiet_night={}\nquiet_from={}\nquiet_until={}\nidle={}\nauto_theme={}\nquiet_usb={}\npointer_speed={}\nreverse_scroll={}\nclock12={}\nseconds={}\n",
+            self.reading,
             self.contrast as u8,
             self.reduced as u8,
             self.dnd as u8,
@@ -372,6 +398,9 @@ impl Preferences {
         text.push_str(&format!("keyboards={}\n", have.join(",")));
         if self.french {
             text.push_str("latin=fr\n");
+        }
+        for (id, mask) in &self.grants {
+            text.push_str(&format!("grant.{id}={mask}\n"));
         }
         for (id, on) in &self.tellers {
             text.push_str(&format!("notices.{id}={}\n", *on as u8));
@@ -766,6 +795,8 @@ impl Ui {
             let _ = os::gfx_set_brightness(5);
         }
         self.paint_black();
+        crate::thumbs::trim();
+        crate::panes::release_cache();
         os::println!("[screen] off");
     }
     /// True: it was dark, and what woke it does nothing else.
@@ -776,6 +807,7 @@ impl Ui {
         if let Some(b) = self.preferences.bright.take() {
             let _ = os::gfx_set_brightness(b);
         }
+        crate::panes::set_picture(&self.bg, &mut self.frozen, self.look);
         self.preferences.active = os::uptime_ms();
         os::println!("[screen] on");
         true
@@ -940,6 +972,25 @@ impl Ui {
         self.save_cfg();
     }
     /// Everything the page of an app says that takes reading files.
+    fn grant_key(&self, app: &crate::userapps::UserApp) -> Option<String> {
+        let dir = app.program.strip_suffix("/program")?;
+        let key = read_key(&format!("{dir}/key"))?;
+        let mut id = format!("{}.{}.", self.user_uid, app.id);
+        for b in key {
+            id.push_str(&format!("{b:02x}"));
+        }
+        Some(id)
+    }
+    pub(crate) fn app_rights(&self, app: &crate::userapps::UserApp) -> u64 {
+        let Some(key) = self.grant_key(app) else {
+            return 0;
+        };
+        self.preferences
+            .grants
+            .iter()
+            .find(|(id, _)| *id == key)
+            .map_or(0, |(_, m)| *m)
+    }
     fn app_page(&self, n: u32) -> Option<One> {
         let mut one = One {
             id: String::new(),
@@ -947,6 +998,8 @@ impl Ui {
             version: String::new(),
             developer: String::new(),
             key: String::new(),
+            grant: String::new(),
+            rights: 0,
             size: 0,
             data: None,
             count: Storage::default(),
@@ -959,6 +1012,8 @@ impl Ui {
         }
         let app = self.user_apps.get(n as usize)?;
         one.id = app.id.clone();
+        one.grant = self.grant_key(app).unwrap_or_default();
+        one.rights = self.app_rights(app);
         one.name = app.title(self.lang == Lang::Ar).into();
         one.size = super::pages::app_size(app);
         if let Some(dir) = app.program.strip_suffix("/program") {
@@ -1180,6 +1235,52 @@ impl Ui {
                 }
                 return true;
             }
+            n if (READING..READING + 4).contains(&n) => {
+                a.reading = (n - READING) as usize;
+                reading(a.reading);
+                os::println!("[settings] text level {}", a.reading);
+            }
+            REST => {
+                if self.installed && !self.locked {
+                    self.click_hit(Hit::Lock, 0, 0);
+                }
+                self.screen_off();
+                return true;
+            }
+            ALLOW_NET | ALLOW_SPAWN | ONCE_NET => {
+                let Some(one) = &mut a.app else {
+                    return true;
+                };
+                if one.grant.is_empty() {
+                    return true;
+                }
+                let id = one.id.clone();
+                let key = one.grant.clone();
+                let old = one.rights;
+                let bit = if code == ALLOW_SPAWN {
+                    os::cap::SPAWN
+                } else {
+                    os::cap::NET
+                };
+                one.rights ^= bit;
+                a.grants.retain(|(k, _)| *k != key);
+                if one.rights != 0 {
+                    a.grants.push((key.clone(), one.rights));
+                }
+                if code == ONCE_NET {
+                    if let Some(i) = self.user_apps.iter().position(|v| v.id == id) {
+                        self.start_user_app(i);
+                    }
+                    self.preferences.grants.retain(|(k, _)| *k != key);
+                    if old != 0 {
+                        self.preferences.grants.push((key, old));
+                    }
+                    if let Some(one) = &mut self.preferences.app {
+                        one.rights = old;
+                    }
+                    return true;
+                }
+            }
             CONTRAST => {
                 a.contrast = !a.contrast;
                 crate::theme::set_contrast(a.contrast);
@@ -1247,7 +1348,12 @@ impl Ui {
                 a.error = false;
                 let photo = n == PHOTO;
                 self.as_person();
-                let f = crate::files::Files::choosing(PICK + u32::from(!photo), None, photo, None);
+                let kinds = if photo {
+                    crate::files::Kinds::Pictures
+                } else {
+                    crate::files::Kinds::Any
+                };
+                let f = crate::files::Files::choosing(PICK + u32::from(!photo), None, kinds, None);
                 self.as_system();
                 let wa = self.work_area();
                 self.place(

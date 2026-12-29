@@ -49,6 +49,14 @@ impl Ahead {
         self.on.then_some(self.at)
     }
 
+    /// Reuse an already drained batch for the next frame.
+    pub fn recycle(&mut self, mut batch: Vec<Event>) {
+        if self.events.is_empty() && self.events.capacity() < batch.capacity() {
+            batch.clear();
+            self.events = batch;
+        }
+    }
+
     /// Everything read, for the desktop.
     pub fn take(&mut self) -> Vec<Event> {
         self.on = false;

@@ -72,10 +72,13 @@ impl Menu {
         self.at.is_some()
     }
 
-    /// Inside the window, wherever it was opened.
+    /// Inside the window, wherever it was opened: its lines are lower in a
+    /// window that is.
     fn rect(&self, ui: &Ui, n: usize) -> Option<Rect> {
         let (x, y) = self.at?;
-        let (w, h) = (MENU_W.min(ui.width() - 8), n as i32 * ROW_H + 2 * MENU_PAD);
+        let n = n as i32;
+        let row = ((ui.height() - 8 - 2 * MENU_PAD) / n.max(1)).clamp(22, ROW_H);
+        let (w, h) = (MENU_W.min(ui.width() - 8), n * row + 2 * MENU_PAD);
         let x = if ui.arabic() { x - w } else { x };
         Some(Rect::new(
             x.clamp(4, (ui.width() - w - 4).max(4)),
@@ -85,12 +88,13 @@ impl Menu {
         ))
     }
 
-    fn row(r: Rect, i: usize) -> Rect {
+    fn row(r: Rect, n: usize, i: usize) -> Rect {
+        let h = (r.h - 2 * MENU_PAD) / n.max(1) as i32;
         Rect::new(
             r.x + MENU_PAD,
-            r.y + MENU_PAD + i as i32 * ROW_H,
+            r.y + MENU_PAD + i as i32 * h,
             r.w - 2 * MENU_PAD,
-            ROW_H,
+            h,
         )
     }
 
@@ -100,7 +104,7 @@ impl Menu {
         let r = self.rect(ui, items.len())?;
         let mut chosen = None;
         for (i, item) in items.iter().enumerate() {
-            if item.enabled && ui.touch(Menu::row(r, i)).clicked {
+            if item.enabled && ui.touch(Menu::row(r, items.len(), i)).clicked {
                 chosen = Some(i);
             }
         }
@@ -133,7 +137,7 @@ impl Menu {
         c.round_rect(r, 14, t.bg, 255);
         c.round_outline(r, 14, t.edge, t.edge_alpha);
         for (i, item) in items.iter().enumerate() {
-            let row = Menu::row(r, i);
+            let row = Menu::row(r, items.len(), i);
             let on = item.enabled && mouse.is_some_and(|(x, y)| row.contains(x, y));
             let ink = match () {
                 _ if on => t.on_accent,
@@ -151,7 +155,7 @@ impl Menu {
             if let Some(s) = item.sign {
                 let r = side(10, 20);
                 ui.canvas()
-                    .sign(s, Rect::new(r.x, r.y + 8, 20, 20), ink, 255);
+                    .sign(s, Rect::new(r.x, r.y + (row.h - 20) / 2, 20, 20), ink, 255);
             }
             let keys_w = label_width(Style::Small, item.keys);
             let (a, b) = if rtl {
@@ -174,6 +178,71 @@ impl Menu {
                 keys_ink,
             );
         }
+    }
+}
+
+/// A bar that shows which part of something long is in view, and moves it.
+/// It keeps where it was when the mouse took hold of it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScrollBar {
+    grab: i64,
+}
+
+impl ScrollBar {
+    /// Draw the bar in `r` (its longer side is the way it goes) for `all`,
+    /// of which `page` is in view from `at`; true when the person moved
+    /// `at`. `back`: from the right to the left (an Arabic page).
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        (all, page): (i64, i64),
+        at: &mut i64,
+        back: bool,
+    ) -> bool {
+        let most = (all - page).max(0);
+        if most == 0 || r.w <= 0 || r.h <= 0 {
+            return false;
+        }
+        let down = r.h > r.w;
+        let long = i64::from(r.w.max(r.h));
+        let thumb = (long * page / all).clamp(28.min(long), long);
+        let room = (long - thumb).max(1);
+        let place = |at: i64| {
+            let p = (room * at.clamp(0, most) / most) as i32;
+            let p = if back { room as i32 - p } else { p };
+            if down {
+                Rect::new(r.x, r.y + p, r.w, thumb as i32)
+            } else {
+                Rect::new(r.x + p, r.y, thumb as i32, r.h)
+            }
+        };
+        let mut moved = false;
+        let held = ui.drag(r);
+        if let Some(d) = held {
+            let along = |p: (i32, i32)| i64::from(if down { p.1 } else { p.0 });
+            if d.start {
+                self.grab = *at;
+                let t = place(*at);
+                if !t.contains(d.from.0, d.from.1) {
+                    // Beside it: the middle of the bar comes there.
+                    let to = along(d.from) - i64::from(if down { r.y } else { r.x }) - thumb / 2;
+                    let to = if back { room - to } else { to };
+                    self.grab = (to * most / room).clamp(0, most);
+                }
+            }
+            let by = along(d.to) - along(d.from);
+            let by = if back { -by } else { by };
+            let to = (self.grab + by * most / room).clamp(0, most);
+            moved = to != *at;
+            *at = to;
+        }
+        let t = *ui.theme();
+        let over = ui.mouse().is_some_and(|(x, y)| r.contains(x, y));
+        let alpha = if held.is_some() || over { 110 } else { 66 };
+        let p = place(*at);
+        ui.canvas().round_rect(p, r.w.min(r.h) / 2, t.text, alpha);
+        moved
     }
 }
 
@@ -298,6 +367,75 @@ impl Ui<'_> {
         touch.clicked && live
     }
 
+    /// The card of something that opens over the window (a list, a few
+    /// controls): draw them on it.
+    pub fn card(&mut self, r: Rect) {
+        let t = *self.theme();
+        let c = self.canvas();
+        c.reset_clip();
+        c.shadow(r, 14, 18, 8, 70);
+        c.round_rect(r, 14, t.bg, 255);
+        c.round_outline(r, 14, t.edge, t.edge_alpha);
+    }
+
+    /// A box to tick, with what it says; true when it was clicked.
+    pub fn check(&mut self, r: Rect, label: &str, on: bool) -> bool {
+        let t = *self.theme();
+        let touch = self.touch(r);
+        let rtl = self.arabic();
+        let x = if rtl { r.x + r.w - 18 } else { r.x };
+        let b = Rect::new(x, r.y + (r.h - 18) / 2, 18, 18);
+        if on {
+            self.canvas().round_rect(b, 5, t.accent, 255);
+            self.sign(Sign::Ok, Rect::new(b.x + 2, b.y + 2, 14, 14), t.on_accent);
+        } else {
+            self.canvas().round_rect(b, 5, t.field, 255);
+            self.canvas().round_outline(b, 5, t.muted, 200);
+        }
+        let l = Rect::new(if rtl { r.x } else { r.x + 28 }, r.y, r.w - 28, r.h);
+        let align = if rtl { Align::Right } else { Align::Left };
+        self.text(l, label, Style::Body, align);
+        touch.clicked
+    }
+
+    /// What a key does in a text field, for a program that takes some of the
+    /// keys itself. `field` does this for its own.
+    pub fn field_key(&mut self, f: &mut Field, k: Key, held: Held, out: &mut Typed) {
+        let before = f.text().len();
+        match k {
+            Key::Enter => out.enter = Some(held.shift),
+            Key::Escape => out.escape = true,
+            Key::Ctrl('c') | Key::Ctrl('x') => {
+                if let Some(s) = f.selected().map(String::from) {
+                    self.copy(s);
+                    if k == Key::Ctrl('x') {
+                        f.cut();
+                        out.changed = true;
+                    }
+                }
+            }
+            Key::Ctrl('v') => self.paste(),
+            Key::Ctrl('a') => f.select_all(),
+            Key::Char(c) => {
+                let mut b = [0; 4];
+                f.insert(c.encode_utf8(&mut b));
+                out.changed = true;
+            }
+            Key::Backspace => {
+                f.backspace(held.ctrl);
+                out.changed |= f.text().len() != before;
+            }
+            Key::Delete => {
+                f.delete(held.ctrl);
+                out.changed |= f.text().len() != before;
+            }
+            Key::Left | Key::Right => f.arrow(k == Key::Right, held.ctrl, held.shift),
+            Key::Home => f.home(held.shift),
+            Key::End => f.end(held.shift),
+            _ => {}
+        }
+    }
+
     /// A line of text to type in, in `r`. `focused`: it takes the keys
     /// typed, and shows its caret. The clipboard's keys work in it; what is
     /// pasted comes to `App::pasted`, for the program to `insert`.
@@ -322,39 +460,7 @@ impl Ui<'_> {
         );
         if focused && !self.held {
             for (k, held) in self.keys_held() {
-                let before = f.text().len();
-                match k {
-                    Key::Enter => out.enter = Some(held.shift),
-                    Key::Escape => out.escape = true,
-                    Key::Ctrl('c') | Key::Ctrl('x') => {
-                        if let Some(s) = f.selected().map(String::from) {
-                            self.copy(s);
-                            if k == Key::Ctrl('x') {
-                                f.cut();
-                                out.changed = true;
-                            }
-                        }
-                    }
-                    Key::Ctrl('v') => self.paste(),
-                    Key::Ctrl('a') => f.select_all(),
-                    Key::Char(c) => {
-                        let mut b = [0; 4];
-                        f.insert(c.encode_utf8(&mut b));
-                        out.changed = true;
-                    }
-                    Key::Backspace => {
-                        f.backspace(held.ctrl);
-                        out.changed |= f.text().len() != before;
-                    }
-                    Key::Delete => {
-                        f.delete(held.ctrl);
-                        out.changed |= f.text().len() != before;
-                    }
-                    Key::Left | Key::Right => f.arrow(k == Key::Right, held.ctrl, held.shift),
-                    Key::Home => f.home(held.shift),
-                    Key::End => f.end(held.shift),
-                    _ => {}
-                }
+                self.field_key(f, k, held, &mut out);
             }
         }
         let shift = self.holding().shift;
@@ -477,14 +583,14 @@ pub enum Look {
 
 /// `text` in lines no wider than `max`.
 fn wrapped(text: &str, max: i32) -> alloc::vec::Vec<&str> {
-    let ends = gui::breaks(Style::Body, text, max);
-    let mut from = 0;
-    ends.into_iter()
-        .chain([text.len()])
-        .map(|to| {
-            let l = text[from..to].trim();
+    let mut out = alloc::vec::Vec::new();
+    for part in text.split('\n') {
+        let mut from = 0;
+        let ends = gui::breaks(Style::Body, part, max);
+        for to in ends.into_iter().chain([part.len()]) {
+            out.push(part[from..to].trim());
             from = to;
-            l
-        })
-        .collect()
+        }
+    }
+    out
 }

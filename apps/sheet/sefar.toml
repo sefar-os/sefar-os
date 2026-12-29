@@ -1,0 +1,8 @@
+[app]
+id = "org.sefar.sheet"
+name = "Sefar Sheet"
+name_ar = "جداول سفار"
+version = "0.1.0"
+developer = "Sefar OS"
+permissions = []
+opens = ["xlsx", "csv"]

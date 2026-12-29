@@ -47,6 +47,33 @@ need, checks the result is one (a static x86-64 program at a fixed address,
 nothing both writable and executable, marked as a Sefar OS program) and
 leaves paths of your computer out of it.
 
+## An app that works on files
+
+Say in `sefar.toml` which kinds of file it opens, by the ends of their
+names, at most eight:
+
+```toml
+opens = ["csv", "txt"]
+```
+
+Once installed, the app stands in Files for those files, and the desktop
+starts it isolated: it sees no file but the ones the person opens with it,
+and nothing else of the system. It asks, and the desktop shows the window
+for choosing a file:
+
+- `App::given` hands over the file that was opened (`Given::Document`), and
+  says what became of a saving (`Given::Saved`);
+- `ui.ask(Ask::Open)` lets the person choose a file, `Ask::Save(bytes)`
+  writes to the one that is open, `Ask::SaveAs(bytes, name)` asks where to,
+  `Ask::Export(bytes, name)` saves a copy of another kind; at most 16 MiB;
+- `ui.ask(Ask::Changed(true))` puts the dot of unsaved changes in the frame,
+  and `App::close` may ask before the window goes;
+- `Ask::Draft(Some(bytes))` keeps a safety copy of work that is not saved,
+  handed back by `App::draft` when the file is opened after a crash;
+  `Ask::Draft(None)` drops it.
+
+`apps/sheet`, the spreadsheet in the Sefar OS repository, is such an app.
+
 ## Trying it
 
 Copy `out/hello` to the `SEFAR` partition of a Sefar OS drive (it is `/disk`

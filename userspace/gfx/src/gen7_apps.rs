@@ -37,7 +37,7 @@ const LIMIT_US: u64 = 50_000;
 
 /// Several draws in one order (docs/gpu-3d-plan.md), only in a build that
 /// asks for it.
-const TOGETHER: bool = cfg!(test) || option_env!("SEFAR_GEN7_TOGETHER").is_some();
+const TOGETHER: bool = BUILT.together;
 /// After this none of several draws is begun any more: the program sends
 /// them one by one, and others get their turn between them.
 const TOGETHER_US: u64 = 40_000;
@@ -207,7 +207,7 @@ impl Engine {
             && let Some(o) = self.apps.owners[bank - FIRST_BANK].take()
         {
             self.apps.last = None;
-            o.space.close(io, self.memory + SCRATCH as u32 * PAGE);
+            o.space.close(io, self.nowhere());
             if self.apps.owners.iter().all(Option::is_none) {
                 self.slow_down(io);
             }
@@ -279,6 +279,7 @@ impl Engine {
             rgba: false,
             w,
             h,
+            four: None,
         };
         let pictures = ready.iter().map(|r| {
             let order = &r.order;
@@ -337,7 +338,7 @@ impl Engine {
         };
         let (before, crew) = (self.restarts, self.apps.crew);
         let mut refused = None;
-        let done = self.inside(io, ring, o.space, |e, io| {
+        let done = self.inside(io, ring, o.space, |e, io, ring| {
             // Out of the CPU's caches before, and forgotten after.
             e.flush(io, bank, PAGE, r);
             for &(at, words) in &texels {
@@ -366,9 +367,7 @@ impl Engine {
                         }
                     }
                 }
-                if !wait(io, WAKE_MODE, 32, 32) {
-                    return Err("the render engine cannot be kept awake");
-                }
+                may_draw(io)?;
                 let serial = e.next()?;
                 let words = picture.put(io, ahead, serial);
                 let done = ring.run(io, words, serial, &mut e.now);
@@ -527,6 +526,7 @@ impl Engine {
         }
         // Without this, or if it fails, only what has textures is refused.
         if right == Ok(true) && self.looks {
+            begins(io, format_args!("two programs, with textures"));
             self.apps.looks = true;
             let sides = [
                 (0, Side::Picture),
@@ -539,6 +539,7 @@ impl Engine {
         // The same for all else; and a loop without an end must cost its
         // own program the card and nobody else anything.
         if right == Ok(true) && self.uses != eu::Uses::default() {
+            begins(io, format_args!("two programs, with more in them"));
             self.apps.uses = self.uses;
             let sides = [
                 (0, Side::Dream(1.1)),
@@ -561,6 +562,7 @@ impl Engine {
         }
         // And for what else a draw may have: a room with all that is right.
         if right == Ok(true) && self.apps.looks && self.more != More::default() {
+            begins(io, format_args!("two programs, a whole room"));
             self.apps.more = self.more;
             let parts = parts_with(self.apps.uses, self.more)?;
             let bare = room::Parts {
@@ -580,6 +582,7 @@ impl Engine {
         }
         // And with corners the card works out.
         if right == Ok(true) && vertex::VERTICES && self.vertices.is_some() {
+            begins(io, format_args!("two programs, corners by the card"));
             self.apps.vertices = self.vertices;
             let parts = parts_with(self.apps.uses, self.apps.more)?;
             let some = self.apps.looks && (parts.floor || parts.sky || parts.glass);
@@ -608,6 +611,7 @@ impl Engine {
         // And several draws in one order, with the depths the ones before
         // left: that is all that is new about it.
         if right == Ok(true) && TOGETHER {
+            begins(io, format_args!("several draws in one order"));
             self.apps.together = true;
             let parts = parts_with(self.apps.uses, self.apps.more)?;
             let room = |time| match self.apps.looks && (parts.floor || parts.sky) {
@@ -628,6 +632,7 @@ impl Engine {
         }
         // And with pictures that stay in the program's memory.
         if right == Ok(true) && TOGETHER && self.apps.vertices.is_some() && self.rest.any() {
+            begins(io, format_args!("pictures in shared memory"));
             (0..3).for_each(|who| self.dismiss(io, who));
             if let Ok(bank) = self.admit(io, 1, shared[1], TEST_BYTES[1]) {
                 open(io, bank, 1);
@@ -649,6 +654,15 @@ impl Engine {
             && self.try_pace(io, shared, &open, say).is_err()
         {
             right = Ok(false);
+        }
+        // And pages with smooth edges. Nothing else is lost by it.
+        if right == Ok(true) && BUILT.four && self.apps.shared {
+            begins(io, format_args!("four samples a pixel"));
+            (0..3).for_each(|who| self.dismiss(io, who));
+            if let Ok(bank) = self.admit(io, 1, shared[1], TEST_BYTES[1]) {
+                open(io, bank, 1);
+                self.try_four(io, bank, say);
+            }
         }
         (0..3).for_each(|who| self.dismiss(io, who));
         // The desktop's own drawing after all that.

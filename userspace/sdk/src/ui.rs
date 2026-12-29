@@ -56,6 +56,8 @@ pub(crate) struct Input {
     pub asks: Vec<Ask>,
     pub quit: bool,
     pub title: Option<String>,
+    /// Another picture is wanted in this many milliseconds.
+    pub wake: Option<u64>,
 }
 
 impl Input {
@@ -242,6 +244,14 @@ impl<'a> Ui<'a> {
     /// Change the title in the window's frame.
     pub fn title(&mut self, t: &str) {
         self.input.title = Some(t.into());
+    }
+
+    /// Draw another picture in `ms` milliseconds, whether or not something
+    /// happens before (the earliest asked for counts): for what goes on by
+    /// itself, such as scrolling while the mouse is held at the edge.
+    pub fn wake(&mut self, ms: u64) {
+        let ms = self.input.wake.map_or(ms, |w| w.min(ms));
+        self.input.wake = Some(ms);
     }
 
     /// Close the window, once this picture is done.

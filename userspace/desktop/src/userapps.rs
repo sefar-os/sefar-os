@@ -10,8 +10,9 @@
 //! left out. The list is read again each time Start opens, so a new or
 //! removed app shows at once.
 
-use crate::documents::{EDITOR_ID, IMAGES_ID, Tool};
+use crate::documents::{EDITOR_ID, IMAGES_ID, Opener, Tool};
 use crate::theme::Icon;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use gui::Canvas;
@@ -29,9 +30,27 @@ pub struct UserApp {
     pub program: String,
     /// The icon, 64 x 64 RGBA (scaled from the app's icon.png), if it reads.
     pub icon: Option<Vec<u8>>,
+    /// The kinds of file it opens: it is started isolated, and given them.
+    pub opens: Vec<String>,
 }
 
 impl UserApp {
+    /// What works on files for the person, if this app does.
+    pub fn tool(&self) -> Option<Tool> {
+        if self.program.starts_with(DIR) {
+            return (!self.opens.is_empty()).then(|| {
+                Tool::App(Rc::new(Opener {
+                    id: self.id.clone(),
+                    program: self.program.clone(),
+                    en: self.en.clone(),
+                    ar: self.ar.clone(),
+                    opens: self.opens.clone(),
+                }))
+            });
+        }
+        Tool::of(&self.program)
+    }
+
     pub fn title(&self, ar: bool) -> &str {
         if ar { &self.ar } else { &self.en }
     }
@@ -91,6 +110,44 @@ fn scale(img: &sefar_package::png::Image) -> Vec<u8> {
     out
 }
 
+/// The app in the folder `id` of `DIR`, without its icon.
+fn installed(id: &str) -> Option<UserApp> {
+    if !sefar_manifest::valid_id(id) {
+        return None;
+    }
+    let base = alloc::format!("{DIR}/{id}");
+    // sefar.toml, or miux.toml for an app installed under the old name.
+    let text = os::users::read_file(&alloc::format!("{base}/sefar.toml"))
+        .or_else(|| os::users::read_file(&alloc::format!("{base}/miux.toml")))?;
+    let m = sefar_manifest::parse(&text).ok().filter(|m| m.id == id)?;
+    let program = alloc::format!("{base}/program");
+    os::stat(&program).ok()?;
+    Some(UserApp {
+        id: id.into(),
+        en: m.name.into(),
+        ar: m.name_ar.into(),
+        program,
+        icon: None,
+        opens: m.opens().iter().map(|e| (*e).into()).collect(),
+    })
+}
+
+/// The installed apps that open files ending in `ext`, by name.
+pub fn openers(ext: &str) -> Vec<Tool> {
+    if ext.is_empty() {
+        return Vec::new();
+    }
+    let mut v: Vec<UserApp> = os::readdir(DIR)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, id)| ![BROWSER_ID, EDITOR_ID, IMAGES_ID].contains(&id.as_str()))
+        .filter_map(|(_, id)| installed(&id))
+        .filter(|a| a.opens.iter().any(|e| e == ext))
+        .collect();
+    v.sort_by(|a, b| a.en.cmp(&b.en));
+    v.iter().filter_map(UserApp::tool).collect()
+}
+
 /// The installed apps, by name.
 pub fn load() -> Vec<UserApp> {
     let mut v = Vec::new();
@@ -108,6 +165,7 @@ pub fn load() -> Vec<UserApp> {
             ar: "متصفح سفار".into(),
             program: BROWSER.into(),
             icon,
+            opens: Vec::new(),
         });
     }
     // The system's own tools for files: nothing installed takes their names.
@@ -123,44 +181,20 @@ pub fn load() -> Vec<UserApp> {
                 ar: ar.into(),
                 program: tool.program().into(),
                 icon: Some(crate::theme::pixels(icon, SIDE).0.to_vec()),
+                opens: Vec::new(),
             });
         }
     }
     for (_, id) in os::readdir(DIR).unwrap_or_default() {
-        if (bundled && id == BROWSER_ID)
-            || id == EDITOR_ID
-            || id == IMAGES_ID
-            || !sefar_manifest::valid_id(&id)
-        {
+        if (bundled && id == BROWSER_ID) || id == EDITOR_ID || id == IMAGES_ID {
             continue;
         }
-        let base = alloc::format!("{DIR}/{id}");
-        // sefar.toml, or miux.toml for an app installed under the old name.
-        let Some(text) = os::users::read_file(&alloc::format!("{base}/sefar.toml"))
-            .or_else(|| os::users::read_file(&alloc::format!("{base}/miux.toml")))
-        else {
-            continue;
-        };
-        let Ok(m) = sefar_manifest::parse(&text) else {
-            continue;
-        };
-        if m.id != id {
-            continue;
+        if let Some(mut a) = installed(&id) {
+            a.icon = read_bytes(&alloc::format!("{DIR}/{id}/icon.png"))
+                .and_then(|d| sefar_package::png::decode(&d))
+                .map(|img| scale(&img));
+            v.push(a);
         }
-        let program = alloc::format!("{base}/program");
-        if os::stat(&program).is_err() {
-            continue;
-        }
-        let icon = read_bytes(&alloc::format!("{base}/icon.png"))
-            .and_then(|d| sefar_package::png::decode(&d))
-            .map(|img| scale(&img));
-        v.push(UserApp {
-            id: id.clone(),
-            en: m.name.into(),
-            ar: m.name_ar.into(),
-            program,
-            icon,
-        });
     }
     // The system's own calculator, unless one is installed under its name
     // (an administrator allowed it): that one is shown, and can be removed.
@@ -172,6 +206,7 @@ pub fn load() -> Vec<UserApp> {
             ar: "الحاسبة".into(),
             program: own.program().into(),
             icon: sefar_package::png::decode(CALCULATOR_ICON).map(|img| scale(&img)),
+            opens: Vec::new(),
         });
     }
     v.sort_by(|a, b| a.en.cmp(&b.en));

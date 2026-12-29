@@ -25,6 +25,8 @@ pub static NAP_WOKEN: Counter = Counter::new();
 pub static TICK_IDLE: Counter = Counter::new();
 pub static TICK_BUSY: Counter = Counter::new();
 /// Timer interrupts between two ticks, for waits that end there.
+pub static SOLO_FAST: Counter = Counter::new();
+pub static IDLE_FAST: Counter = Counter::new();
 pub static SHOTS: Counter = Counter::new();
 
 /// The text of `/proc/sefar-sched`; its last line is for System Monitor,
@@ -40,7 +42,8 @@ pub fn report() -> String {
         "cpu ticks: busy {}  idle {}  ({}% idle)\n\
          naps (10 ms each): epoll {}  poll {}  select {}  pipe read {}  pipe write {}  eventfd {}  accept {}  futex {}\n\
          naps ended early by an event: {}\n\
-         timer interrupts between ticks: {}\n\
+         timer interrupts between ticks: {}  idle shortcuts: {}\n\
+         solo shortcuts: {} powerd passes: {} events: {}\n\
          drives: read {}  written {} bytes\n",
         busy,
         idle,
@@ -55,6 +58,10 @@ pub fn report() -> String {
         c(&NAP_FUTEX),
         c(&NAP_WOKEN),
         c(&SHOTS),
+        c(&IDLE_FAST),
+        c(&SOLO_FAST),
+        crate::power::PASSES.load(Relaxed),
+        crate::power::EVENTS.load(Relaxed),
         READ.load(Relaxed),
         WRITTEN.load(Relaxed),
     )

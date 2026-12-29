@@ -46,6 +46,12 @@ try:
                 check(line.startswith(f"[{prog}] ok: "), prog + ": " + line.split(": ", 1)[1])
         check(f"[{prog}] 0 failed" in text and f"[c-test] {prog} exited 0" in text,
               prog + ": every step passed, exit code 0")
+    # c-numbers: numbers written with %g and %e, and read back.
+    check("[c-test] c-numbers exited 0" in text and "[c-numbers] FAILED" not in text,
+          "c-numbers: digits as asked for, nothing lost when read back")
+    # AVX registers of several threads. (c-bigfile, c-mapbig and c-llm need a
+    # large disk of their own and say "skipped" here.)
+    check("[c-test] c-avx exited 0" in text, "c-avx: no AVX register lost between threads")
 finally:
     if os.environ.get("C_TEST_SERIAL"):  # keep the serial output for a closer look
         open(os.environ["C_TEST_SERIAL"], "wb").write(bytes(out))

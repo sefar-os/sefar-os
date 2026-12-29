@@ -462,6 +462,10 @@ fn fill(p: &Process, out: u64, layout: u64, color: u64) -> KResult<u64> {
     if !can_fill(g) {
         return Err(Errno::Again);
     }
+    if stride == u64::from(w) * 4 {
+        user::solid_tile(out, w as usize * h as usize, color as u32)?;
+        return finish(g, PAGE, Ok(0));
+    }
     let pixels = [color as u32; 256];
     // SAFETY: initialized u32 row, length checked by page_layout.
     let bytes = unsafe { core::slice::from_raw_parts(pixels.as_ptr().cast(), w as usize * 4) };

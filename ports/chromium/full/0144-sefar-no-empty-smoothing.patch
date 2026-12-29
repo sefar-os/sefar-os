@@ -1,6 +1,26 @@
 --- a/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
 +++ b/third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.cc
-@@ -1026,6 +1026,11 @@
+@@ -96,6 +96,19 @@
+ 
+ bool g_should_fail_drawing_buffer_creation_for_testing = false;
+ 
++// Samples of a canvas of this size. Those of colors, depths and stencils take
++// 36 bytes a pixel, of the 128 MiB that a program has in common with the
++// graphics card on Sefar: a large canvas would leave no room for textures.
++int SamplesForSize(int samples, const gfx::Size& size) {
++#if BUILDFLAG(IS_SEFAR)
++  constexpr uint64_t kMostPixels = 1300000;
++  if (size.Area64() > kMostPixels) {
++    return 0;
++  }
++#endif
++  return samples;
++}
++
+ void FlipVertically(base::span<uint8_t> framebuffer,
+                     size_t num_rows,
+                     size_t row_bytes) {
+@@ -1026,6 +1039,11 @@
    if (use_multisampling) {
      gl_->GetIntegerv(GL_MAX_SAMPLES_ANGLE, &max_sample_count);
    }
@@ -12,3 +32,29 @@
  
    auto webgl_preferences = ContextProvider()->GetWebglPreferences();
  
+@@ -1879,9 +1897,9 @@
+         GL_RENDERBUFFER, sample_count_, eqaa_storage_sample_count_,
+         internal_format, size.width(), size.height());
+   } else {
+-    gl_->RenderbufferStorageMultisampleCHROMIUM(GL_RENDERBUFFER, sample_count_,
+-                                                internal_format, size.width(),
+-                                                size.height());
++    gl_->RenderbufferStorageMultisampleCHROMIUM(
++        GL_RENDERBUFFER, SamplesForSize(sample_count_, size), internal_format,
++        size.width(), size.height());
+   }
+ 
+   if (gl_->GetError() == GL_OUT_OF_MEMORY)
+@@ -1904,9 +1922,9 @@
+                                            GL_DEPTH24_STENCIL8_OES,
+                                            size.width(), size.height());
+   } else if (anti_aliasing_mode_ == kAntialiasingModeMSAAExplicitResolve) {
+-    gl_->RenderbufferStorageMultisampleCHROMIUM(GL_RENDERBUFFER, sample_count_,
+-                                                GL_DEPTH24_STENCIL8_OES,
+-                                                size.width(), size.height());
++    gl_->RenderbufferStorageMultisampleCHROMIUM(
++        GL_RENDERBUFFER, SamplesForSize(sample_count_, size),
++        GL_DEPTH24_STENCIL8_OES, size.width(), size.height());
+   } else {
+     gl_->RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES,
+                              size.width(), size.height());

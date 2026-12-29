@@ -19,6 +19,9 @@ Providers:
   claude              Anthropic Python SDK (pip install anthropic); its usual
                       credentials (ANTHROPIC_API_KEY or an `ant auth login`
                       profile).
+  local               a model on this machine, through Ollama: no key, and
+                      the request never leaves the machine. Name the model
+                      with --model.
 Only clients on local networks are served unless --allow-any is given, and
 every request must carry the proxy's token (`Authorization: Bearer TOKEN`):
 SEFAR_AI_TOKEN, --token, or else one made on first run and kept in
@@ -39,6 +42,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 CLAUDE_MODEL = "claude-opus-5-5"
 DEEPSEEK_MODEL = "deepseek-flash"
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+# Ollama on this machine only: never another host, so "local" stays true.
+LOCAL_URL = "http://127.0.0.1:11434/api/chat"
 MAX_REQUEST = 8 * 1024  # bytes of request text accepted
 MAX_STEPS = 16  # the assistant reads at most this many
 
@@ -203,8 +208,113 @@ def plan_claude(client, request: str) -> str:
     return to_protocol(json.loads(text)["steps"])
 
 
-def planner(provider: str):
+# ---------------------------------------------------------------- Local
+
+
+# How many arguments each action takes: (fewest, most).
+ARITY = {
+    "list_dir": (1, 1), "read_file": (1, 1), "write_file": (2, 2), "append_file": (2, 2),
+    "delete": (1, 1), "make_dir": (1, 1), "system_info": (0, 0), "processes": (0, 0),
+    "ping": (1, 1), "http_get": (1, 1), "run": (1, 8),
+}
+
+# A small model asked for one list of steps says what it will do and leaves
+# the doing out. So the message has a field of its own, and each action can
+# only be written with the arguments it takes.
+LOCAL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "say": {"type": "string"},
+        "steps": {
+            "type": "array",
+            "maxItems": MAX_STEPS - 1,
+            "items": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "tool": {"const": tool},
+                            "args": {
+                                "type": "array", "items": {"type": "string"},
+                                "minItems": least, "maxItems": most,
+                            },
+                        },
+                        "required": ["tool", "args"],
+                    }
+                    for tool, (least, most) in ARITY.items()
+                ]
+            },
+        },
+    },
+    "required": ["say", "steps"],
+}
+
+LOCAL_SYSTEM = f"""You turn a request to the assistant of Sefar OS into a plan. \
+Answer with a json object: "say" is one short sentence to the user, in the language of \
+the request; "steps" is the list of actions, in order.
+
+Actions (arguments in order):
+{chr(10).join(f"- {name}: {TOOLS[name]}" for name in ARITY)}
+
+Rules:
+- Every action the request asks for must be in "steps"; do nothing it does not ask for.
+- "steps" is empty only when no action is needed or none of the actions can do it.
+- Copy paths, names and texts exactly as the user wrote them."""
+
+# Shown to the model as an earlier conversation.
+LOCAL_EXAMPLES = [
+    ("open /share/readme.txt",
+     {"say": "Here is /share/readme.txt.", "steps": [{"tool": "read_file", "args": ["/share/readme.txt"]}]}),
+    ("أضف السطر خبز إلى /tmp/shop.txt ثم اعرض البرامج",
+     {"say": "سأضيف السطر ثم أعرض البرامج.",
+      "steps": [{"tool": "append_file", "args": ["/tmp/shop.txt", "خبز"]}, {"tool": "processes", "args": []}]}),
+    ("bonjour !", {"say": "Bonjour ! Que puis-je faire ?", "steps": []}),
+]
+
+
+def plan_local(model: str, request: str) -> str:
+    """Ask a model run by Ollama on this machine."""
+    shown = [
+        {"role": role, "content": text}
+        for asked, plan in LOCAL_EXAMPLES
+        for role, text in (("user", asked), ("assistant", json.dumps(plan, ensure_ascii=False)))
+    ]
+    body = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": LOCAL_SYSTEM},
+            *shown,
+            {"role": "user", "content": request},
+        ],
+        "format": LOCAL_SCHEMA,
+        "stream": False,
+        "think": False,  # a plan, not a puzzle: answer fast
+        "options": {"temperature": 0, "num_predict": 1024, "num_ctx": 4096},
+    }
+    req = urllib.request.Request(
+        LOCAL_URL,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            reply = json.load(r)
+    except urllib.error.HTTPError as e:
+        why = {404: f"Ollama has no model named {model}."}.get(e.code, f"Ollama error {e.code}.")
+        raise PlanError(why) from e
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise PlanError("The proxy cannot reach Ollama on this machine.") from e
+    if reply.get("done_reason") == "length":
+        raise PlanError("The plan was too long; try a smaller request.")
+    plan = json.loads(reply["message"]["content"])
+    return to_protocol([{"tool": "say", "args": [plan["say"]]}, *plan["steps"]])
+
+
+def planner(provider: str, model: str | None = None):
     """A function request -> protocol text for `provider`."""
+    if provider == "local":
+        return lambda request: plan_local(model, request)
     if provider == "deepseek":
         return plan_deepseek
     import anthropic  # only the Claude provider needs the SDK
@@ -257,8 +367,8 @@ def load_token(given: str | None) -> str:
     return token
 
 
-def serve(host: str, port: int, any_client: bool, provider: str, token: str | None) -> None:
-    plan = planner(provider)
+def serve(host: str, port: int, any_client: bool, provider: str, token: str | None, model: str | None = None) -> None:
+    plan = planner(provider, model)
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, code: int, body: str) -> None:
@@ -305,7 +415,7 @@ def serve(host: str, port: int, any_client: bool, provider: str, token: str | No
             pass
 
     server = ThreadingHTTPServer((host, port), Handler)
-    model = DEEPSEEK_MODEL if provider == "deepseek" else CLAUDE_MODEL
+    model = {"deepseek": DEEPSEEK_MODEL, "claude": CLAUDE_MODEL}.get(provider, model)
     print(f"ai-proxy: {model}, listening on {host}:{port} (POST /v1/plan)", flush=True)
     if token is None:
         print("ai-proxy: WARNING: no token required (--no-token)", flush=True)
@@ -320,18 +430,21 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--allow-any", action="store_true", help="serve clients outside local networks")
     ap.add_argument("--once", metavar="REQUEST", help="print the plan for one request and exit")
-    ap.add_argument("--provider", choices=["deepseek", "claude"], default="deepseek")
+    ap.add_argument("--provider", choices=["deepseek", "claude", "local"], default="deepseek")
+    ap.add_argument("--model", help="the Ollama model to use with --provider local")
     ap.add_argument("--token", help="the token clients must send (default: SEFAR_AI_TOKEN or tools/ai-proxy/token)")
     ap.add_argument("--no-token", action="store_true", help="accept requests without a token")
     a = ap.parse_args()
+    if (a.provider == "local") != bool(a.model):
+        ap.error("--provider local and --model go together")
     if a.once:
         try:
-            sys.stdout.write(planner(a.provider)(a.once))
+            sys.stdout.write(planner(a.provider, a.model)(a.once))
         except PlanError as e:
             print(f"ai-proxy: {e}", file=sys.stderr)
             return 1
         return 0
-    serve(a.host, a.port, a.allow_any, a.provider, None if a.no_token else load_token(a.token))
+    serve(a.host, a.port, a.allow_any, a.provider, None if a.no_token else load_token(a.token), a.model)
     return 0
 
 

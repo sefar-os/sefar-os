@@ -79,6 +79,19 @@ pub enum Sign {
     Seal,
     Eject,
     Globe,
+    // The spreadsheet's: where text sits, joined cells, lines round them.
+    Start,
+    Middle,
+    End,
+    Merge,
+    Wrap,
+    Borders,
+    Fill,
+    Sum,
+    Chart,
+    Filter,
+    ToDown,
+    ToUp,
 }
 
 /// Parts of a pixel the shapes are worked out in.

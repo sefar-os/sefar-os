@@ -48,6 +48,8 @@ struct How<'a> {
     topology: i32,
     /// The test and what passes, for both faces.
     stencil: Option<(i32, i32)>,
+    /// Four samples: which of them, by its opacity, and opaque then.
+    four: Option<(u32, bool, bool)>,
 }
 const POINTS: &[(u32, i32, u32, u32)] = &[(0, FORMAT_R32G32_SFLOAT, 0, 0)];
 impl Default for How<'_> {
@@ -61,6 +63,7 @@ impl Default for How<'_> {
             depth: None,
             topology: PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
             stencil: None,
+            four: None,
         }
     }
 }
@@ -154,6 +157,9 @@ impl Gl {
         self.picture_of(format, size, 1, 1)
     }
     fn picture_of(&self, format: i32, size: [u32; 2], levels: u32, sides: u32) -> Pic {
+        self.picture_like(format, size, [levels, sides, 1])
+    }
+    fn picture_like(&self, format: i32, size: [u32; 2], [levels, sides, many]: [u32; 3]) -> Pic {
         unsafe {
             let mut i: ImageCreateInfo = zeroed();
             i.image_type = IMAGE_TYPE_2D;
@@ -161,7 +167,7 @@ impl Gl {
             i.extent = extent(size[0], size[1]);
             i.mip_levels = levels;
             i.array_layers = sides;
-            i.samples = SAMPLE_COUNT_1_BIT;
+            i.samples = many;
             let image = made(|p| sefar_vkCreateImage(self.device, &i, null(), p));
             let mut r: MemoryRequirements = zeroed();
             sefar_vkGetImageMemoryRequirements(self.device, image, &mut r);
@@ -197,33 +203,59 @@ impl Gl {
     /// A pass over a colour and perhaps a depth, cleared or kept, and the
     /// pictures it is over.
     fn pass(&self, color: Pic, depth: Option<Pic>, clear: bool) -> (u64, u64) {
+        self.pass_over(Some(color), depth, clear)
+    }
+    fn pass_over(&self, color: Option<Pic>, depth: Option<Pic>, clear: bool) -> (u64, u64) {
+        self.pass_into(color, depth, None, clear)
+    }
+    /// `end`: where the samples are put together in the end.
+    fn pass_into(
+        &self,
+        color: Option<Pic>,
+        depth: Option<Pic>,
+        end: Option<Pic>,
+        clear: bool,
+    ) -> (u64, u64) {
         unsafe {
-            let mut all: [AttachmentDescription; 2] = zeroed();
-            for a in &mut all {
+            let mut all: [AttachmentDescription; 3] = zeroed();
+            for a in &mut all[..2] {
                 a.load_op = if clear { 1 } else { 0 };
                 a.stencil_load_op = a.load_op;
             }
+            all[2].load_op = 2;
+            all[2].stencil_load_op = 2;
+            if depth.is_none() {
+                all[1] = all[2];
+            }
+            let used = [color, depth, end];
+            let views: Vec<u64> = used.iter().flatten().map(|p| p.view).collect();
             let to = AttachmentReference {
                 attachment: 0,
                 layout: 0,
             };
             let deep = AttachmentReference {
-                attachment: 1,
+                attachment: color.is_some().into(),
+                layout: 0,
+            };
+            let last = AttachmentReference {
+                attachment: views.len() as u32 - 1,
                 layout: 0,
             };
             let mut s: SubpassDescription = zeroed();
-            s.color_attachment_count = 1;
+            s.color_attachment_count = color.is_some().into();
             s.p_color_attachments = &to;
             if depth.is_some() {
                 s.p_depth_stencil_attachment = &deep;
             }
+            if end.is_some() {
+                s.p_resolve_attachments = &last;
+            }
             let mut i: RenderPassCreateInfo = zeroed();
-            i.attachment_count = 1 + u32::from(depth.is_some());
+            i.attachment_count = views.len() as u32;
             i.p_attachments = all.as_ptr();
             i.subpass_count = 1;
             i.p_subpasses = &s;
             let pass = made(|p| sefar_vkCreateRenderPass(self.device, &i, null(), p));
-            let views = [color.view, depth.map_or(0, |d| d.view)];
             let mut f: FramebufferCreateInfo = zeroed();
             f.attachment_count = i.attachment_count;
             f.p_attachments = views.as_ptr();
@@ -308,6 +340,16 @@ impl Gl {
             i.p_depth_stencil_state = &d;
             i.p_color_blend_state = &b;
             i.p_dynamic_state = &changes;
+            let mut many: PipelineMultisampleStateCreateInfo = zeroed();
+            many.rasterization_samples = SAMPLE_COUNT_1_BIT;
+            let mask = h.four.map_or(1, |f| f.0);
+            if let Some((_, by_opacity, opaque)) = h.four {
+                many.rasterization_samples = SAMPLE_COUNT_4_BIT;
+                many.p_sample_mask = &mask;
+                many.alpha_to_coverage_enable = by_opacity.into();
+                many.alpha_to_one_enable = opaque.into();
+            }
+            i.p_multisample_state = &many;
             made(|p| sefar_vkCreateGraphicsPipelines(self.device, 0, 1, &i, null(), p))
         }
     }
@@ -393,6 +435,9 @@ impl Gl {
             i.render_pass = pass;
             i.framebuffer = frame;
             i.render_area = rect(0, 0, to.size[0], to.size[1]);
+            if to.format == FORMAT_D32_SFLOAT_S8_UINT {
+                values[0] = values[1];
+            }
             i.clear_value_count = 2;
             i.p_clear_values = values.as_ptr();
             sefar_vkCmdBeginRenderPass(c, &i, 0);
@@ -994,6 +1039,60 @@ fn copies_and_other_sizes() {
     assert_eq!(gl.read(from, 0, COLOR), four);
 }
 
+/// Neither larger nor smaller: every texel is another's.
+#[test]
+fn copies_of_the_same_size() {
+    let gl = Gl::new();
+    let all: Vec<u8> = (0..23 * 31 * 4)
+        .map(|n: u32| ((n * 7919) >> 5) as u8)
+        .collect();
+    let from = gl.picture(FORMAT_R8G8B8A8_UNORM, [23, 31]);
+    gl.fill(from, 0, &all);
+    for (format, level, blit) in [
+        (FORMAT_R8G8B8A8_UNORM, 0, true),
+        (FORMAT_R8G8B8A8_UNORM, 1, false),
+        (FORMAT_B8G8R8A8_UNORM, 0, true),
+        (FORMAT_B8G8R8A8_UNORM, 1, true),
+        (FORMAT_B8G8R8A8_UNORM, 0, false),
+    ] {
+        let to = gl.picture_of(format, [64, 48], 2, 1);
+        let (wide, x, y) = (64 >> level, 9 - 5 * level, 4);
+        let (a, b, size) = (at(3, 2), at(x, y), extent(20, 17));
+        gl.run(|c| unsafe {
+            if blit {
+                let one = ImageBlit {
+                    src_subresource: layers(COLOR, 0, 0),
+                    src_offsets: [a, at(a.x + 20, a.y + 17)],
+                    dst_subresource: layers(COLOR, level as u32, 0),
+                    dst_offsets: [b, at(b.x + 20, b.y + 17)],
+                };
+                sefar_vkCmdBlitImage(c, from.image, 0, to.image, 0, 1, &one, FILTER_LINEAR);
+            } else {
+                let one = ImageCopy {
+                    src_subresource: layers(COLOR, 0, 0),
+                    src_offset: a,
+                    dst_subresource: layers(COLOR, level as u32, 0),
+                    dst_offset: b,
+                    extent: size,
+                };
+                sefar_vkCmdCopyImage(c, from.image, 0, to.image, 0, 1, &one);
+            }
+        });
+        let got = gl.read(to, level as u32, COLOR);
+        for (i, j) in (0..48 >> level).flat_map(|j| (0..wide).map(move |i| (i, j))) {
+            let there = texel(&got, wide as usize, i as usize, j as usize);
+            let mut want = [0; 4];
+            if (x..x + 20).contains(&i) && (y..y + 17).contains(&j) {
+                want = texel(&all, 23, (i - x + 3) as usize, (j - y + 2) as usize);
+            }
+            if blit && format == FORMAT_B8G8R8A8_UNORM {
+                want.swap(0, 2);
+            }
+            assert_eq!(there, want, "{format} {level} {blit}: {i}, {j}");
+        }
+    }
+}
+
 #[test]
 fn counts_what_is_seen() {
     let gl = Gl::new();
@@ -1093,12 +1192,96 @@ fn says_what_it_can() {
         i.extent = extent(8, 8);
         i.mip_levels = 1;
         i.array_layers = 1;
-        i.samples = 4;
         let mut to = 0;
-        assert_ne!(sefar_vkCreateImage(gl.device, &i, null(), &mut to), SUCCESS);
+        let has = p.image_format_properties.sample_counts;
+        for n in [2, 4, 8, 16] {
+            i.samples = n;
+            let made = sefar_vkCreateImage(gl.device, &i, null(), &mut to);
+            assert_eq!(made == SUCCESS, has & n != 0, "{n}");
+        }
         i.samples = 1;
         i.extent.width = 5000;
         assert_ne!(sefar_vkCreateImage(gl.device, &i, null(), &mut to), SUCCESS);
+    }
+}
+
+/// Whether a program may ask for four samples: with a graphics card that can.
+fn four_samples() -> bool {
+    let mut p: PhysicalDeviceProperties = unsafe { zeroed() };
+    unsafe { sefar_vkGetPhysicalDeviceProperties(physical(), &mut p) };
+    let l = p.limits;
+    let kind = std::env::var("SEFAR_VK_CARD").ok();
+    let can = kind.is_some_and(|k| !k.contains("old"));
+    let all = [
+        l.framebuffer_color_sample_counts,
+        l.framebuffer_depth_sample_counts,
+        l.framebuffer_stencil_sample_counts,
+    ];
+    assert_eq!(all, [if can { 5 } else { 1 }; 3]);
+    assert_eq!(l.sampled_image_color_sample_counts, 1);
+    can
+}
+
+/// An edge in the middle of pixels, put together at the end of its pass and
+/// by a command of its own.
+#[test]
+fn an_edge_of_four_samples() {
+    if !four_samples() {
+        return;
+    }
+    let gl = Gl::new();
+    for (format, orange) in [
+        (FORMAT_R8G8B8A8_UNORM, [255, 128, 0]),
+        (FORMAT_B8G8R8A8_UNORM, [0, 128, 255]),
+    ] {
+        let like = [1, 1, 4];
+        let many = gl.picture_like(format, [37, 41], like);
+        let deep = gl.picture_like(FORMAT_D32_SFLOAT_S8_UINT, [37, 41], like);
+        let to = [0, 1].map(|_| gl.picture(format, [37, 41]));
+        // From the left as far as 20 pixels and a part of one.
+        for (part, samples) in [(0.0, 0), (0.25, 1), (0.5, 2), (0.75, 3), (0.99, 4)] {
+            let x = (20.0 + part) / 37.0 * 2.0 - 1.0;
+            let v = [[-1.0, -1.0], [x, -1.0], [-1.0, 1.0], [x, 1.0]];
+            let h = How {
+                topology: PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+                four: Some((15, false, false)),
+                depth: Some(1),
+                ..How::default()
+            };
+            let (p, (v, _)) = (gl.pipeline(&h), gl.buffer(&bytes(v.as_flattened())));
+            let pass = gl.pass_into(Some(many), Some(deep), Some(to[0]), true);
+            gl.run(|c| unsafe {
+                gl.begin(c, many, pass, [0.0, 0.0, 0.0, 1.0]);
+                gl.bind(c, p, &[v]);
+                sefar_vkCmdDraw(c, 4, 1, 0, 0);
+                sefar_vkCmdEndRenderPass(c);
+                // Only a part, and that from elsewhere.
+                let part = ImageResolve {
+                    src_subresource: layers(COLOR, 0, 0),
+                    src_offset: at(11, 3),
+                    dst_subresource: layers(COLOR, 0, 0),
+                    dst_offset: at(8, 5),
+                    extent: extent(20, 30),
+                };
+                sefar_vkCmdResolveImage(c, many.image, 0, to[1].image, 0, 1, &part);
+            });
+            let [all, some] = to.map(|p| gl.read(p, 0, COLOR));
+            for (x, y) in (0..41).flat_map(|y| (0..37).map(move |x| (x, y))) {
+                let of = match x {
+                    0..20 => 4,
+                    20 => samples,
+                    _ => 0,
+                };
+                let want = orange.map(|v| ((v * of + 2) / 4) as u8);
+                assert_eq!(texel(&all, 37, x, y), [want[0], want[1], want[2], 255]);
+                if (8..28).contains(&x) && (5..35).contains(&y) {
+                    let there = texel(&all, 37, x + 3, y - 2);
+                    assert_eq!(texel(&some, 37, x, y), there, "{x}, {y}");
+                } else {
+                    assert_eq!(texel(&some, 37, x, y), [0; 4]);
+                }
+            }
+        }
     }
 }
 
@@ -1107,6 +1290,12 @@ fn says_what_it_can() {
 /// leaves out, as without one.
 #[test]
 fn a_long_scene_is_the_same_whoever_draws() {
+    if four_samples() {
+        long_scene(true);
+    }
+    long_scene(false);
+}
+fn long_scene(four: bool) {
     let before = crate::card::drawn();
     let gl = Gl::new();
     let mut next = 7u32;
@@ -1116,8 +1305,14 @@ fn a_long_scene_is_the_same_whoever_draws() {
     };
     let size = [40, 24];
     let formats = [FORMAT_R8G8B8A8_UNORM, FORMAT_B8G8R8A8_UNORM];
-    let both = formats.map(|f| gl.picture(f, size));
-    let deep = gl.picture(FORMAT_D32_SFLOAT_S8_UINT, size);
+    let like = [1, 1, if four { 4 } else { 1 }];
+    let into = formats.map(|f| gl.picture_like(f, size, like));
+    let deep = gl.picture_like(FORMAT_D32_SFLOAT_S8_UINT, size, like);
+    // What is looked at in the end: with samples these are others.
+    let both = match four {
+        true => formats.map(|f| gl.picture(f, size)),
+        false => into,
+    };
     let still = gl.picture_of(FORMAT_R8G8B8A8_UNORM, [16, 16], 5, 1);
     for level in 0..5 {
         let all: Vec<u8> = (0..4 * (16 >> level) * (16 >> level))
@@ -1151,7 +1346,7 @@ fn a_long_scene_is_the_same_whoever_draws() {
     let pipelines: Vec<(bool, u64)> = (0..24)
         .map(|n| {
             let looks = n % 3 == 0;
-            let h = how(
+            let mut h = how(
                 looks,
                 mixes[any(4) as usize],
                 tests[any(4) as usize],
@@ -1161,6 +1356,10 @@ fn a_long_scene_is_the_same_whoever_draws() {
                     PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
                 ][any(2) as usize],
             );
+            if four {
+                let mask = if any(3) == 0 { any(16) } else { 15 };
+                h.four = Some((mask, any(4) == 0, any(2) == 0));
+            }
             (looks, gl.pipeline(&h))
         })
         .collect();
@@ -1192,7 +1391,13 @@ fn a_long_scene_is_the_same_whoever_draws() {
         gl.set(0, kind, (p.view, sampler))
     };
     let sets = [set(both[0]), set(both[1]), set(still)];
-    let passes = [true, false].map(|clear| both.map(|p| gl.pass(p, Some(deep), clear)));
+    // Put together in the end, or by a command.
+    let passes = [true, false].map(|clear| {
+        [0, 1].map(|n| {
+            let end = both.get(n).filter(|_| four && n == 0).copied();
+            gl.pass_into(Some(into[n]), Some(deep), end, clear)
+        })
+    });
     let mut sum = 0xcbf2_9ce4_8422_2325u64;
     let mut add = |all: &[u8]| {
         for b in all {
@@ -1203,7 +1408,7 @@ fn a_long_scene_is_the_same_whoever_draws() {
         let n = any(2) as usize;
         let pass = passes[usize::from(round % 5 != 0)][n];
         gl.run(|c| unsafe {
-            gl.begin(c, both[n], pass, [0.2, 0.4, 0.6, 0.5]);
+            gl.begin(c, into[n], pass, [0.2, 0.4, 0.6, 0.5]);
             sefar_vkCmdSetBlendConstants(c, &[0.9, 0.5, 0.1, 0.7]);
             sefar_vkCmdSetStencilCompareMask(c, 3, 0xff);
             sefar_vkCmdSetStencilWriteMask(c, 3, 0x3f);
@@ -1252,6 +1457,16 @@ fn a_long_scene_is_the_same_whoever_draws() {
                 }
             }
             sefar_vkCmdEndRenderPass(c);
+            if four && n == 1 {
+                let all = ImageResolve {
+                    src_subresource: layers(COLOR, 0, 0),
+                    src_offset: at(0, 0),
+                    dst_subresource: layers(COLOR, 0, 0),
+                    dst_offset: at(0, 0),
+                    extent: extent(size[0], size[1]),
+                };
+                sefar_vkCmdResolveImage(c, into[1].image, 0, both[1].image, 0, 1, &all);
+            }
         });
         if any(4) == 0 {
             add(&gl.read(both[n], 0, COLOR));
@@ -1265,10 +1480,270 @@ fn a_long_scene_is_the_same_whoever_draws() {
     for p in both {
         add(&gl.read(p, 0, COLOR));
     }
-    add(&gl.read(deep, 0, IMAGE_ASPECT_DEPTH_BIT));
-    add(&gl.read(deep, 0, IMAGE_ASPECT_STENCIL_BIT));
+    if !four {
+        add(&gl.read(deep, 0, IMAGE_ASPECT_DEPTH_BIT));
+        add(&gl.read(deep, 0, IMAGE_ASPECT_STENCIL_BIT));
+    }
     let after = crate::card::drawn();
     let [card, here] = [0, 1].map(|n| after[n] - before[n]);
     println!("a long scene: {card} draws by the card, {here} of its orders here, {sum:#x}");
+    if four {
+        assert_eq!(sum, 0xdaae_cf41_352c_2f0c);
+        return;
+    }
     assert_eq!(sum, 0x4c10_e2d4_d02d_ece2);
+
+    // And the meter says how it went.
+    let kind = std::env::var("SEFAR_VK_CARD").unwrap_or_default();
+    let text = crate::meter::report(crate::card::state());
+    println!("{text}");
+    let says = |line: &str| text.lines().any(|l| l.contains(line));
+    for (name, line) in [
+        ("picky", " not this one"),
+        ("slow", " an order cut short for time"),
+        ("busy", " the card was busy"),
+        ("gone", " the card takes no more orders"),
+    ] {
+        assert_eq!(kind.contains(name), says(line), "{name}: {text}");
+    }
+    let state = match &kind[..] {
+        "" => "card none",
+        k if k.contains("gone") => "card gone",
+        _ => "card on",
+    };
+    assert!(text.starts_with(state), "{state}: {text}");
+    assert_eq!(kind.is_empty(), !text.contains("\ncopy "), "{text}");
+}
+
+/// A vertex program that looks at a picture: the place from 0, and as the
+/// colour what the picture at binding 0 has where 1 says.
+fn looking() -> Vec<u8> {
+    let mut all: Vec<u32> = vec![0x0723_0203, 0x0001_0000, 0, 40, 0];
+    let mut say = |op: u32, words: &[u32]| {
+        all.push((words.len() as u32 + 1) << 16 | op);
+        all.extend(words);
+    };
+    say(17, &[1]);
+    say(14, &[0, 1]);
+    let main = u32::from_le_bytes(*b"main");
+    say(15, &[0, 1, main, 0, 2, 3, 4, 5]);
+    say(71, &[2, 30, 0]);
+    say(71, &[3, 30, 1]);
+    say(71, &[4, 11, 0]); // gl_Position
+    say(71, &[5, 30, 0]);
+    say(71, &[6, 34, 0]);
+    say(71, &[6, 33, 0]);
+    say(19, &[10]);
+    say(33, &[11, 10]);
+    say(22, &[12, 32]);
+    say(23, &[13, 12, 4]);
+    say(23, &[14, 12, 2]);
+    say(32, &[15, 1, 13]);
+    say(32, &[16, 3, 13]);
+    say(25, &[17, 12, 1, 0, 0, 0, 1, 0]);
+    say(27, &[18, 17]);
+    say(32, &[19, 0, 18]);
+    say(43, &[12, 20, 0]);
+    for (to, kind, class) in [(2, 15, 1), (3, 15, 1), (4, 16, 3), (5, 16, 3), (6, 19, 0)] {
+        say(59, &[kind, to, class]);
+    }
+    say(54, &[10, 1, 0, 11]);
+    say(248, &[21]);
+    say(61, &[13, 22, 2]);
+    say(62, &[4, 22]);
+    say(61, &[13, 23, 3]);
+    say(79, &[14, 24, 23, 23, 0, 1]);
+    say(61, &[18, 25, 6]);
+    say(88, &[13, 26, 25, 24, 2, 20]); // at level 0
+    say(62, &[5, 26]);
+    say(253, &[]);
+    say(56, &[]);
+    all.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// Whether the card there is draws all it is given.
+fn plain_card() -> bool {
+    std::env::var("SEFAR_VK_CARD").is_ok_and(|k| k == "plain" || k == "turned")
+}
+
+#[test]
+fn corners_look_at_pictures() {
+    let gl = Gl::new();
+    let to = gl.picture(FORMAT_R8G8B8A8_UNORM, [16, 16]);
+    let four = gl.picture(FORMAT_R8G8B8A8_UNORM, [2, 2]);
+    let texels = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [90, 60, 30, 255],
+    ];
+    gl.fill(four, 0, texels.as_flattened());
+    // A quarter of the picture for each texel, two triangles each.
+    let mut v = Vec::new();
+    for n in 0..4 {
+        let (x, y) = ((n % 2) as f32, (n / 2) as f32);
+        for (a, b) in [(0, 0), (1, 0), (0, 1), (0, 1), (1, 0), (1, 1)] {
+            let place = [x - 1.0 + a as f32, y - 1.0 + b as f32, 0.5, 1.0];
+            v.extend(place);
+            v.extend([0.25 + 0.5 * x, 0.25 + 0.5 * y, 0.0, 0.0]);
+        }
+    }
+    let code = looking();
+    let p = gl.pipeline(&How {
+        programs: [&code, SMOOTH],
+        inputs: &[
+            (0, FORMAT_R32G32B32A32_SFLOAT, 0, 0),
+            (1, FORMAT_R32G32B32A32_SFLOAT, 16, 0),
+        ],
+        lists: &[(32, false)],
+        ..How::default()
+    });
+    let kind = DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    let set = gl.set(0, kind, (four.view, gl.sampler(false)));
+    let (v, _) = gl.buffer(&bytes(&v));
+    let pass = gl.pass(to, None, true);
+    let before = crate::card::drawn()[0];
+    gl.run(|c| unsafe {
+        gl.begin(c, to, pass, [0.0; 4]);
+        gl.bind(c, p, &[v]);
+        sefar_vkCmdBindDescriptorSets(c, 0, gl.layout, 0, 1, &set, 0, null());
+        sefar_vkCmdDraw(c, 24, 1, 0, 0);
+        sefar_vkCmdEndRenderPass(c);
+    });
+    let got = gl.read(to, 0, COLOR);
+    for (x, y) in (0..16).flat_map(|y| (0..16).map(move |x| (x, y))) {
+        let want = texels[y / 8 * 2 + x / 8];
+        assert_eq!(texel(&got, 16, x, y), want, "{x}, {y}");
+    }
+    assert!(!plain_card() || crate::card::drawn()[0] > before);
+}
+
+/// Only depths, in a pass without colours; then colours behind and in front
+/// of them.
+#[test]
+fn depths_without_colours() {
+    let gl = Gl::new();
+    let size = [40, 24];
+    let to = gl.picture(FORMAT_R8G8B8A8_UNORM, size);
+    let deep = gl.picture(FORMAT_D32_SFLOAT_S8_UINT, size);
+    let alone = gl.pass_over(None, Some(deep), true);
+    let after = gl.pass_over(None, Some(deep), false);
+    let both = gl.pass_over(Some(to), Some(deep), false);
+    let how = |pixel| How {
+        programs: [FLAT, pixel],
+        inputs: &[
+            (0, FORMAT_R32G32B32A32_SFLOAT, 0, 0),
+            (1, FORMAT_R32G32B32A32_SFLOAT, 16, 0),
+        ],
+        lists: &[(32, false)],
+        depth: Some(1),
+        ..How::default()
+    };
+    let (without, with) = (gl.pipeline(&how(&[])), gl.pipeline(&how(SMOOTH)));
+    // The left half at 0.25, then all at 0.5.
+    let sheet = |right: f32, z: f32| -> Vec<f32> {
+        let all = [(-1.0, -1.0), (right, -1.0), (-1.0, 1.0)];
+        let more = [(-1.0, 1.0), (right, -1.0), (right, 1.0)];
+        let one = |(x, y)| [x, y, z, 1.0, 1.0, 1.0, 1.0, 1.0];
+        all.into_iter().chain(more).flat_map(one).collect()
+    };
+    let v = [sheet(0.0, 0.25), sheet(1.0, 0.5), sheet(1.0, 0.375)].concat();
+    let (v, _) = gl.buffer(&bytes(&v));
+    let before = crate::card::drawn()[0];
+    gl.run(|c| unsafe {
+        gl.begin(c, deep, alone, [0.0; 4]);
+        gl.bind(c, without, &[v]);
+        sefar_vkCmdDraw(c, 6, 1, 0, 0);
+        sefar_vkCmdEndRenderPass(c);
+        // A program for pixels whose colours nobody takes.
+        gl.begin(c, deep, after, [0.0; 4]);
+        gl.bind(c, with, &[v]);
+        sefar_vkCmdDraw(c, 6, 1, 6, 0);
+        sefar_vkCmdEndRenderPass(c);
+    });
+    let depths = gl.read(deep, 0, IMAGE_ASPECT_DEPTH_BIT);
+    for (n, b) in depths.as_chunks().0.iter().enumerate() {
+        let want = if n % 40 < 20 { 0.25 } else { 0.5 };
+        assert_eq!(f32::from_le_bytes(*b), want, "{n}");
+    }
+    gl.fill(to, 0, &[0; 40 * 24 * 4]);
+    gl.run(|c| unsafe {
+        gl.begin(c, to, both, [0.0; 4]);
+        gl.bind(c, with, &[v]);
+        sefar_vkCmdDraw(c, 6, 1, 12, 0);
+        sefar_vkCmdEndRenderPass(c);
+    });
+    let got = gl.read(to, 0, COLOR);
+    for (x, y) in (0..24).flat_map(|y| (0..40).map(move |x| (x, y))) {
+        let want = if x < 20 { [0; 4] } else { [255; 4] };
+        assert_eq!(texel(&got, 40, x, y), want, "{x}, {y}");
+    }
+    assert!(!plain_card() || crate::card::drawn()[0] >= before + 3);
+}
+
+/// A first program often has nothing given to it: a triangle that is made of
+/// the numbers of its corners alone.
+#[test]
+fn corners_out_of_nothing() {
+    let gl = Gl::new();
+    let to = gl.picture(FORMAT_R8G8B8A8_UNORM, [16, 16]);
+    let mut all: Vec<u32> = vec![0x0723_0203, 0x0001_0000, 0, 40, 0];
+    let mut say = |op: u32, words: &[u32]| {
+        all.push((words.len() as u32 + 1) << 16 | op);
+        all.extend(words);
+    };
+    say(17, &[1]);
+    say(14, &[0, 1]);
+    say(15, &[0, 1, u32::from_le_bytes(*b"main"), 0, 2, 3]);
+    say(71, &[2, 11, 42]); // gl_VertexIndex
+    say(71, &[3, 11, 0]); // gl_Position
+    say(19, &[10]);
+    say(33, &[11, 10]);
+    say(22, &[12, 32]);
+    say(23, &[13, 12, 4]);
+    say(21, &[14, 32, 1]);
+    say(32, &[15, 1, 14]);
+    say(32, &[16, 3, 13]);
+    say(59, &[15, 2, 1]);
+    say(59, &[16, 3, 3]);
+    // Corners 0, 1, 2 at (-1, -1), (3, -1), (-1, 3).
+    for (name, v) in [(20, -1.0f32), (21, 1.0), (22, 4.0)] {
+        say(43, &[12, name, v.to_bits()]);
+    }
+    say(43, &[14, 23, 1]);
+    say(54, &[10, 1, 0, 11]);
+    say(248, &[30]);
+    say(61, &[14, 31, 2]);
+    say(199, &[14, 32, 31, 23]); // n & 1
+    say(195, &[14, 33, 31, 23]); // n >> 1
+    say(111, &[12, 34, 32]);
+    say(111, &[12, 35, 33]);
+    say(133, &[12, 36, 34, 22]);
+    say(133, &[12, 37, 35, 22]);
+    say(129, &[12, 38, 36, 20]);
+    say(129, &[12, 39, 37, 20]);
+    say(80, &[13, 29, 38, 39, 21, 21]);
+    say(62, &[3, 29]);
+    say(253, &[]);
+    say(56, &[]);
+    let code: Vec<u8> = all.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let how = How {
+        programs: [&code, ORANGE],
+        inputs: &[],
+        lists: &[],
+        ..How::default()
+    };
+    let before = crate::card::drawn()[0];
+    let (pass, p) = (gl.pass(to, None, true), gl.pipeline(&how));
+    gl.run(|c| unsafe {
+        gl.begin(c, to, pass, [0.0, 0.0, 1.0, 1.0]);
+        sefar_vkCmdBindPipeline(c, 0, p);
+        sefar_vkCmdDraw(c, 3, 1, 0, 0);
+        sefar_vkCmdEndRenderPass(c);
+    });
+    let got = gl.read(to, 0, COLOR);
+    let want = texel(&got, 16, 8, 8);
+    assert!(want != [0, 0, 255, 255], "nothing was drawn");
+    assert!(got.as_chunks::<4>().0.iter().all(|t| *t == want));
+    assert!(!plain_card() || crate::card::drawn()[0] > before);
 }

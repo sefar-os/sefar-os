@@ -214,6 +214,10 @@ const TESTS: &[(&str, fn())] = &[
     ),
     ("user: poll waits on several descriptors", test_p3_poll),
     ("user: shared memory between two processes", test_p3_shm),
+    (
+        "user: private ELF faults, permissions, move and fork",
+        test_image_fault,
+    ),
     ("user: mmap of a file", test_p3_mmap),
     (
         "user: terabytes never touched are given back at once",
@@ -3878,6 +3882,57 @@ fn test_failing_firmware() {
         );
         assert!(crate::efi::get("BootOrder").is_some());
     }
+}
+
+fn test_image_fault() {
+    use crate::memory::vmm::{AddressSpace, flags};
+    let Some(image) = crate::fs::demand_image("/bin/p3test").unwrap() else {
+        crate::kprint!("(packing disabled) ");
+        return;
+    };
+    let mut parent = AddressSpace::new_user().unwrap();
+    parent.program = Some(image.clone());
+    let va = 0x400000;
+    let fl = flags::USER | flags::WRITABLE | flags::NO_EXECUTE;
+    parent.promise_image(va, 4096, fl).unwrap();
+    assert!(parent.translate(va).is_none());
+    assert!(parent.update_flags(va, |f| f & !flags::WRITABLE));
+    let mut child = parent.fork_user().unwrap();
+    child.move_promise(va, va + 4096).unwrap();
+    assert!(child.lazy_flags(va).is_none());
+    let mut frames = [0; 2];
+    for (i, space) in [&mut parent, &mut child].into_iter().enumerate() {
+        let addr = va + i as u64 * 4096;
+        assert_eq!(space.fault_in(addr), Ok(true));
+        assert_eq!(space.fault_in(addr), Ok(false));
+        let (frame, perm) = space.translate(addr).unwrap();
+        assert_eq!(perm & fl, fl & !flags::WRITABLE);
+        frames[i] = frame;
+        // SAFETY: the address space owns the frame throughout the comparison.
+        let data = unsafe {
+            core::slice::from_raw_parts(crate::memory::phys_to_virt(frame) as *const u8, 4096)
+        };
+        assert_eq!(data, &image.bytes()[4096..8192]);
+    }
+    assert_ne!(frames[0], frames[1]);
+    let shared = flags::USER | flags::NOT_OWNED | flags::READ_ONLY_VIEW;
+    let view = va + 8192;
+    for space in [&mut parent, &mut child] {
+        space.promise_image(view, 4096, shared).unwrap();
+        assert_eq!(space.fault_in(view), Ok(true));
+        let (frame, flags) = space.translate(view).unwrap();
+        assert_eq!(flags & flags::WRITABLE, 0);
+        assert!(!frames.contains(&frame));
+    }
+    assert_eq!(parent.translate(view), child.translate(view));
+    drop(parent);
+    let phys = child.translate(view).unwrap().0;
+    // SAFETY: the child still pins this shared read-only page.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(crate::memory::phys_to_virt(phys) as *const u8, 4096)
+    };
+    assert_eq!(bytes, &image.bytes()[4096..8192]);
+    assert!(image.frame(image.len(), true).is_err());
 }
 
 fn test_wide_ranges() {

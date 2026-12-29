@@ -11,7 +11,7 @@ use crate::{
     record::Cmd,
     vk::*,
 };
-use sefar_3d::{Layout, tiles};
+use sefar_3d::{Layout, shared::Canvas};
 use std::{
     alloc::Layout as Room,
     collections::BTreeMap,
@@ -158,12 +158,16 @@ pub struct Image {
     pub layout: Layout,
     pub at: Bound,
     pub turn: card::Turn,
-    /// In lines after all: the graphics card draws no more.
+    /// Four samples a pixel: four pictures, all changed by a draw at once.
+    pub four: bool,
+    /// In lines after all: the graphics card draws no more, or never did
+    /// here.
     flat: AtomicBool,
 }
 
-/// Depths or stencils line by line. Where they lie in tiles these are a
-/// copy, which goes back if it was changed.
+/// Depths or stencils line by line, or colours of four samples, which lie
+/// one picture after the other. Out of tiles these are a copy, which goes
+/// back if it was changed.
 pub struct Lines<'a, T: Copy> {
     own: Vec<T>,
     there: &'a mut [T],
@@ -193,8 +197,9 @@ impl<T: Copy> Drop for Lines<'_, T> {
     fn drop(&mut self) {
         if let Some((i, true)) = self.back {
             for (n, v) in self.own.iter().enumerate() {
-                let (x, y) = (n % i.pitch(), n / i.pitch());
-                let at = i.tile::<T>(x as u32, y as u32);
+                let (x, y) = (n % i.pitch(), (n / i.pitch()) as u32);
+                let high = i.layout.height;
+                let at = i.tile::<T>(x as u32, y % high, y / high);
                 if let Some(to) = self.there.get_mut(at) {
                     *to = *v;
                 }
@@ -213,9 +218,6 @@ impl Image {
         if !cube && c.array_layers != 1 {
             return Err("a list of pictures");
         }
-        if c.samples != SAMPLE_COUNT_1_BIT {
-            return Err("a picture of several samples");
-        }
         let layout = Layout {
             width: c.extent.width,
             height: c.extent.height,
@@ -225,7 +227,13 @@ impl Image {
         if !layout.fits() {
             return Err("a picture of this size");
         }
+        let four = match c.samples {
+            SAMPLE_COUNT_1_BIT => false,
+            SAMPLE_COUNT_4_BIT if card::four().is_some() && layout.plain() => true,
+            _ => return Err("a picture of several samples"),
+        };
         Ok(Self {
+            four,
             kind,
             layout,
             at: Bound::NONE,
@@ -233,9 +241,16 @@ impl Image {
             flat: AtomicBool::new(false),
         })
     }
-    /// Depths and stencils lie as the graphics card wants them.
+    /// Its memory is known, and cleared.
+    pub fn bind(&mut self, at: Bound) {
+        self.at = at;
+        // Where no card looks, tiles only cost time.
+        *self.flat.get_mut() = card::place(at.at).is_none();
+    }
+    /// Depths and stencils lie as the graphics card wants them, and so does
+    /// all that has several samples.
     pub fn tiled(&self) -> bool {
-        self.color().is_none()
+        (self.color().is_none() || self.four)
             && self.layout.plain()
             && card::on()
             && !self.flat.load(Ordering::Acquire)
@@ -244,15 +259,27 @@ impl Image {
     unsafe fn copied<T: Word + Copy>(&self, before: usize) -> Option<Vec<T>> {
         let there: &mut [T] = unsafe { self.at.words(before / size_of::<T>(), usize::MAX / 8) };
         let (w, h) = (self.layout.width, self.layout.height);
-        let all = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
-        all.map(|(x, y)| there.get(self.tile::<T>(x, y)).copied())
+        let all = (0..self.samples()).flat_map(|s| (0..h).map(move |y| (y, s)));
+        all.flat_map(|(y, s)| (0..w).map(move |x| (x, y, s)))
+            .map(|(x, y, s)| there.get(self.tile::<T>(x, y, s)).copied())
             .collect()
+    }
+    pub fn samples(&self) -> u32 {
+        if self.four { 4 } else { 1 }
     }
     /// The processor's turn; and once the graphics card draws no more,
     /// tiles only cost time.
     unsafe fn mine(&self) {
         card::for_processor(self, true);
         if !self.tiled() || !card::gone() {
+            return;
+        }
+        if self.color().is_some() {
+            let own = unsafe { self.copied::<u32>(0) };
+            self.flat.store(true, Ordering::Release);
+            if let Some(own) = own {
+                unsafe { self.at.words(0, own.len()) }.copy_from_slice(&own);
+            }
             return;
         }
         let [deep, marks] = self.places();
@@ -270,6 +297,7 @@ impl Image {
     /// Texels of all together.
     fn texels(&self) -> usize {
         match self.color() {
+            _ if self.four => self.pitch() * self.layout.height as usize * 4,
             // With what cards read further than anybody asks.
             Some(_) if card::on() => self.layout.words(),
             _ => self.pitch() * self.layout.lines() as usize,
@@ -278,13 +306,13 @@ impl Image {
     /// In tiles: where the depths and the stencils begin, and the end.
     fn parts(&self) -> [usize; 3] {
         let bytes = |(pitch, lines): (u32, u32)| (pitch * lines) as usize;
-        let (w, h) = (self.layout.width, self.layout.height);
+        let lies = self.lies();
         let Kind::Depth { depth, stencil } = self.kind else {
-            return [0; 3];
+            return [0, 0, lies.color_words() * 4];
         };
-        let deep = usize::from(depth > 0) * bytes(tiles::depths(w, h));
+        let deep = usize::from(depth > 0) * bytes(lies.depths());
         let deep = deep.next_multiple_of(EACH);
-        let all = deep + usize::from(stencil) * bytes(tiles::stencils(w, h));
+        let all = deep + usize::from(stencil) * bytes(lies.stencils());
         [0, deep, all.next_multiple_of(EACH)]
     }
     /// The byte where the depths are, and the stencils.
@@ -295,12 +323,27 @@ impl Image {
         let [first, second, _] = self.parts();
         [(depth > 0).then_some(first), stencil.then_some(second)]
     }
+    /// How its tiles lie.
+    fn lies(&self) -> Canvas {
+        Canvas {
+            width: self.layout.width,
+            height: self.layout.height,
+            color: 0,
+            pitch: 0,
+            rgba: true,
+            depth: None,
+            stencil: None,
+            turned: card::turned(),
+            four: self.four.then(|| card::four().unwrap_or(0)),
+        }
+    }
     /// Which number of its part one is.
-    fn tile<T>(&self, x: u32, y: u32) -> usize {
-        let (w, h) = (self.layout.width, self.layout.height);
+    fn tile<T>(&self, x: u32, y: u32, sample: u32) -> usize {
+        let lies = self.lies();
         match size_of::<T>() {
-            4 => tiles::depth_at(x, y, tiles::depths(w, h).0, card::turned()),
-            _ => tiles::stencil_at(x, y, tiles::stencils(w, h).0, card::turned()),
+            4 if self.color().is_some() => lies.color_at(x, y, sample),
+            4 => lies.depth_at(x, y, sample),
+            _ => lies.stencil_at(x, y, sample),
         }
     }
     pub fn bytes(&self) -> u64 {
@@ -331,6 +374,7 @@ impl Image {
     /// Texels from line to line, also of [`Lines`].
     pub fn pitch(&self) -> usize {
         match self.color() {
+            _ if self.four => self.layout.width as usize,
             Some(_) if card::on() => self.layout.width.next_multiple_of(16) as usize,
             _ => self.layout.wide() as usize,
         }
@@ -338,12 +382,25 @@ impl Image {
     pub fn has(&self, side: u32, level: u32) -> bool {
         side < self.layout.sides() && level < self.layout.levels
     }
-    /// From a level's first texel on.
+    /// Colours of a picture with four samples.
+    ///
+    /// # Safety
+    /// As [`Bound::part`].
+    pub unsafe fn samples_from(&self) -> Option<Lines<'_, u32>> {
+        if self.color().is_none() || !self.four {
+            return None;
+        }
+        unsafe {
+            self.mine();
+            self.lines(0, 0, 0)
+        }
+    }
+    /// From a level's first texel on. Nothing of a picture with samples.
     ///
     /// # Safety
     /// As [`Bound::part`].
     pub unsafe fn texels_from<'a>(&self, side: u32, level: u32) -> &'a mut [u32] {
-        if self.color().is_none() || !self.has(side, level) {
+        if self.color().is_none() || self.four || !self.has(side, level) {
             return &mut [];
         }
         card::for_processor(self, true);
@@ -355,7 +412,7 @@ impl Image {
     /// # Safety
     /// As [`Bound::part`].
     pub unsafe fn texels_in<'a>(&self, side: u32, level: u32) -> &'a [u32] {
-        if self.color().is_none() || !self.has(side, level) {
+        if self.color().is_none() || self.four || !self.has(side, level) {
             return &[];
         }
         card::for_processor(self, false);
@@ -511,6 +568,8 @@ pub struct Subpass {
     /// Numbers of attachments.
     pub color: Option<u32>,
     pub depth: Option<u32>,
+    /// Where the colours' samples are put together in the end.
+    pub resolve: Option<u32>,
 }
 pub struct Pass {
     pub attachments: Vec<Attachment>,

@@ -387,6 +387,7 @@ fn with(drv: u64) -> Done {
         run: Box::new(|_, words| run(words).map_err(|_| "an order for shared pictures")),
         rgba: true,
         turned: false,
+        tiled: false,
         why: Default::default(),
     };
     let same = cube(&mut near, 200, 100)? == cube(&mut Reference, 200, 100)?;

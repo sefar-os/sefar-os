@@ -40,8 +40,17 @@ pub fn fb_acquire() -> Result<FbInfo> {
 pub fn sysinfo() -> SysInfo {
     SysInfo::default()
 }
+/// Stands still until a test moves it on.
+static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub fn uptime_ms() -> u64 {
-    0
+    CLOCK.load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn time_goes_on(ms: u64) {
+    CLOCK.fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+}
+/// Always the same, for pictures that can be compared.
+pub fn local_time() -> (i64, u32, u32, u32, u32, u32) {
+    (2026, 12, 27, 14, 32, 0)
 }
 pub fn getpid() -> u64 {
     1
@@ -108,6 +117,18 @@ pub fn write(fd: u64, data: &[u8]) -> Result<usize> {
     Ok(data.len())
 }
 pub mod thread {
+    /// The lock that `gui` keeps its larger letters behind.
+    pub struct Mutex<T>(std::sync::Mutex<T>);
+
+    impl<T> Mutex<T> {
+        pub const fn new(v: T) -> Self {
+            Mutex(std::sync::Mutex::new(v))
+        }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+            self.0.lock().unwrap()
+        }
+    }
+
     pub type JoinHandle = std::thread::JoinHandle<()>;
     pub fn spawn(f: impl FnOnce() + Send + 'static) -> super::Result<JoinHandle> {
         Ok(std::thread::spawn(f))

@@ -6,7 +6,8 @@
 //! somebody asks for another one. This driver asks for the steady one, the
 //! speed the card can keep up for as long as it likes, while programs draw,
 //! and for the lowest again when they have not for a while. It never asks
-//! for more than the steady one.
+//! for more than the steady one; if that is the lowest (`Steps::between`),
+//! for the middle between the lowest and the most.
 //!
 //! Only after a trial at the start: the same pictures at both speeds, and
 //! draws that never end. If one is wrong, or it is not quicker, it stays as
@@ -14,7 +15,8 @@
 //!
 //! Registers, their names and bits as in Intel's own driver for Linux (MIT
 //! licence: gt/intel_rps.c, gt/intel_gt_regs.h and intel_mchbar_regs.h of
-//! drivers/gpu/drm/i915). All in steps of 50 MHz.
+//! drivers/gpu/drm/i915). Speeds are counted in the steps of the card
+//! (`STEPS`).
 use super::{
     apps::{self, Asked, RAW, Side, TEST_BYTES},
     threads::WIDE,
@@ -25,13 +27,14 @@ use alloc::vec::Vec;
 use core::fmt::Arguments;
 
 /// Only in a build that asks for it, until a real card has shown it.
-pub(super) const ASK: bool = cfg!(test) || option_env!("SEFAR_GEN7_CLOCK").is_some();
+pub(super) const ASK: bool = BUILT.clock;
 
-/// GEN6_RPNSWREQ: what is asked for, from bit 25 on.
+/// GEN6_RPNSWREQ: what is asked for.
 const ASKED: u32 = 0xa008;
-/// GEN6_RPSTAT1: how fast it runs, bits 14:8.
+/// GEN6_RPSTAT1: how fast it runs.
 const NOW: u32 = 0xa01c;
-/// GEN6_RP_STATE_CAP: the most, the steady one and the least, a byte each.
+/// GEN6_RP_STATE_CAP: the most, the steady one and the least, a byte each,
+/// in 50 MHz.
 const CAN: u32 = 0x14_5998;
 /// GEN6_RP_CONTROL; bit 7: requests count.
 const CONTROL: u32 = 0xa024;
@@ -45,7 +48,40 @@ const CHANGE_US: u64 = 50_000;
 /// has.
 const CALM_US: u64 = 1_000_000;
 
-/// The speeds this driver goes between.
+/// How a card counts its speed.
+pub(super) struct Steps {
+    /// Where `ASKED` has it.
+    pub asked: u32,
+    /// Where `NOW` has it, and how many bits.
+    pub now: (u32, u32),
+    /// So many are 50 MHz.
+    pub each: u32,
+    /// Where GEN6_RP_INTERRUPT_LIMITS has the most and the least.
+    pub limits: (u32, u32),
+    /// Its steady speed may be the lowest it has.
+    pub between: bool,
+}
+impl Steps {
+    /// What programs draw with, of a card that can do these.
+    pub(super) fn busy(&self, [most, steady, least]: [u32; 3]) -> u32 {
+        if self.between && steady == least {
+            return least + (most.max(least) - least) / 2 / self.each * self.each;
+        }
+        steady
+    }
+    fn mhz(&self, steps: u32) -> u32 {
+        steps * 50 / self.each
+    }
+    fn runs_at(&self, now: u32) -> u32 {
+        now >> self.now.0 & self.now.1
+    }
+    /// Between which speeds the card may say that it wants another one.
+    fn limits(&self, most: u32, least: u32) -> u32 {
+        most << self.limits.0 | least << self.limits.1
+    }
+}
+
+/// The speeds this driver goes between, in the card's steps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pace {
     least: u32,
@@ -67,11 +103,20 @@ impl Engine {
     ) -> Done<bool> {
         self.pace = Pace::default();
         let c = self.clock(io)?;
-        let [most, steady, least] = c.speeds();
-        if !(least != 0 && least < steady && steady <= most && c.asked >> 25 <= steady) {
+        let [most, _, least] = c.speeds();
+        let steady = STEPS.busy(c.speeds());
+        if !(least != 0 && least < steady && steady <= most && c.asked >> STEPS.asked <= steady) {
             say(format_args!("clock: stays as the firmware has it"));
             return Ok(false);
         }
+        begins(
+            io,
+            format_args!(
+                "the clock, {} MHz and {}",
+                STEPS.mhz(least),
+                STEPS.mhz(steady)
+            ),
+        );
         self.pace.least = least;
         let crew = self.apps.crew;
         let mut were = Vec::new();
@@ -95,12 +140,12 @@ impl Engine {
             self.pace.steady = steady;
             say(format_args!(
                 "clock: {} MHz while programs draw, else {}",
-                steady * 50,
-                least * 50
+                STEPS.mhz(steady),
+                STEPS.mhz(least)
             ));
             return Ok(true);
         }
-        say(format_args!("clock: {} MHz from here on", least * 50));
+        say(format_args!("clock: {} MHz from here on", STEPS.mhz(least)));
         // A draw that did not end took the many threads along.
         self.apps.crew = crew;
         if self.works() && self.cubes(io, shared, open, say) != Ok(true) {
@@ -127,15 +172,18 @@ impl Engine {
             let (fast, after) = self.both(io, shared[2], open)?;
             let clock = self.clock(io)?;
             match took {
-                Some(us) => say(format_args!("clock: {} MHz after {us} us", steady * 50)),
+                Some(us) => say(format_args!(
+                    "clock: {} MHz after {us} us",
+                    STEPS.mhz(steady)
+                )),
                 None => say(format_args!("clock: it did not follow")),
             }
             let m = [0, 1].map(|n| Match::new(&fast[n], &slow[n], WIDE.0 as usize));
             let right = m.iter().all(Match::good);
             say(format_args!(
                 "clock: the two pictures took {before} us with {} MHz asked for, {after} us with {}: {}",
-                least * 50,
-                steady * 50,
+                STEPS.mhz(least),
+                STEPS.mhz(steady),
                 if right { "right" } else { "WRONG" }
             ));
             say(format_args!("{clock}"));
@@ -178,8 +226,14 @@ impl Engine {
     fn ask(&mut self, io: &mut impl Io, steps: u32) -> Done<Option<u64>> {
         awake(io, |io| {
             let from = io.now();
-            io.write(ASKED, steps << 25);
-            let there = wait_for(io, NOW, 127 << 8, steps << 8, CHANGE_US);
+            io.write(ASKED, steps << STEPS.asked);
+            let there = wait_for(
+                io,
+                NOW,
+                STEPS.now.1 << STEPS.now.0,
+                steps << STEPS.now.0,
+                CHANGE_US,
+            );
             Ok(there.then(|| io.now().wrapping_sub(from)))
         })
     }
@@ -191,14 +245,14 @@ impl Engine {
         let time = |us: u32| us * 100 / 128;
         awake(io, |io| {
             let new = [
-                (0xa168, u32::MAX),                 // GEN6_PMINTRMSK
-                (0xa010, 50_000),                   // GEN6_RP_DOWN_TIMEOUT
-                (0xa070, 10),                       // GEN6_RP_IDLE_HYSTERSIS
-                (0xa068, time(16_000)),             // GEN6_RP_UP_EI
-                (0xa02c, time(16_000 * 95 / 100)),  // GEN6_RP_UP_THRESHOLD
-                (0xa06c, time(32_000)),             // GEN6_RP_DOWN_EI
-                (0xa030, time(32_000 * 85 / 100)),  // GEN6_RP_DOWN_THRESHOLD
-                (0xa014, most << 24 | least << 16), // GEN6_RP_INTERRUPT_LIMITS
+                (0xa168, u32::MAX),                  // GEN6_PMINTRMSK
+                (0xa010, 50_000),                    // GEN6_RP_DOWN_TIMEOUT
+                (0xa070, 10),                        // GEN6_RP_IDLE_HYSTERSIS
+                (0xa068, time(16_000)),              // GEN6_RP_UP_EI
+                (0xa02c, time(16_000 * 95 / 100)),   // GEN6_RP_UP_THRESHOLD
+                (0xa06c, time(32_000)),              // GEN6_RP_DOWN_EI
+                (0xa030, time(32_000 * 85 / 100)),   // GEN6_RP_DOWN_THRESHOLD
+                (0xa014, STEPS.limits(most, least)), // GEN6_RP_INTERRUPT_LIMITS
                 // The usual way of pictures and films, by average load.
                 (CONTROL, 1 << 11 | 2 << 9 | 1 << 8 | ENABLE | 2 << 3 | 2),
             ];
@@ -211,7 +265,7 @@ impl Engine {
     /// A program draws next. The register is looked at each time: a restart
     /// of an engine may have changed it.
     pub(super) fn hurry(&mut self, io: &mut impl Io) {
-        let v = self.pace.steady << 25;
+        let v = self.pace.steady << STEPS.asked;
         if v == 0 || self.failed {
             return;
         }
@@ -237,7 +291,7 @@ impl Engine {
         if !self.pace.up || self.failed {
             return;
         }
-        let v = self.pace.least << 25;
+        let v = self.pace.least << STEPS.asked;
         let done = awake(io, |io| {
             io.write(ASKED, v);
             Ok(())
@@ -285,17 +339,17 @@ pub struct Clock {
 impl Clock {
     /// The most, the steady one, the least.
     fn speeds(&self) -> [u32; 3] {
-        [0, 8, 16].map(|at| self.can >> at & 255)
+        [0, 8, 16].map(|at| (self.can >> at & 255) * STEPS.each)
     }
 }
 impl core::fmt::Display for Clock {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        let [most, steady, least] = self.speeds().map(|s| s * 50);
+        let [most, steady, least] = self.speeds().map(|s| STEPS.mhz(s));
         write!(
             f,
             "clock: {} MHz, {} asked for; from {least} to {most} (steady {steady}); pixels are dealt out as {:#x}; {:x?}, control {:x}, {:x?}",
-            (self.now >> 8 & 127) * 50,
-            (self.asked >> 25) * 50,
+            STEPS.mhz(STEPS.runs_at(self.now)),
+            STEPS.mhz(self.asked >> STEPS.asked),
             self.mode & 0xffff,
             [self.now, self.asked, self.can],
             self.control,

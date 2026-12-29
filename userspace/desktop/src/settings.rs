@@ -108,6 +108,7 @@ mod preferences;
 #[path = "system_cfg.rs"]
 mod system_cfg;
 pub use preferences::Preferences;
+pub(crate) use preferences::reading;
 use preferences::*;
 pub fn keyboard_sign(n: usize) -> &'static str {
     KEYBOARDS[n].0

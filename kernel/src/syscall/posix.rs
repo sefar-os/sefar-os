@@ -187,6 +187,14 @@ pub(super) enum Op {
 const AT_FDCWD: i64 = -100;
 /// `open` flag: fail on a symbolic link instead of following it.
 const O_NOFOLLOW: u64 = 0o400000;
+/// `open` flags that together make a new file or fail with `EEXIST`.
+const O_CREAT_EXCL: u64 = 0o100 | 0o200;
+
+/// Whether `open` with `flags` goes where a symbolic link points: not when
+/// it must make a new file, for the link's name is taken (POSIX).
+fn follows(flags: u64) -> bool {
+    flags & O_NOFOLLOW == 0 && flags & O_CREAT_EXCL != O_CREAT_EXCL
+}
 
 /// readlink: the target, cut to `len` bytes, without a NUL.
 fn readlink(p: &Process, path: &str, buf: u64, len: u64) -> KResult<u64> {
@@ -370,10 +378,10 @@ pub(super) fn dispatch(p: Arc<Process>, f: &mut SyscallFrame, op: Op) {
         Op::WRITE => sys_write(&p, a, b, c),
         Op::READV => vectored(&p, a, b, c, false),
         Op::WRITEV => vectored(&p, a, b, c, true),
-        Op::OPEN => at_path_follow(&p, AT_FDCWD as u64, a, b & O_NOFOLLOW == 0)
+        Op::OPEN => at_path_follow(&p, AT_FDCWD as u64, a, follows(b))
             .and_then(|path| open(&p, path, b))
             .inspect(|&fd| cloexec_flag(&p, fd, b)),
-        Op::OPENAT => at_path_follow(&p, a, b, c & O_NOFOLLOW == 0)
+        Op::OPENAT => at_path_follow(&p, a, b, follows(c))
             .and_then(|path| open(&p, path, c))
             .inspect(|&fd| cloexec_flag(&p, fd, c)),
         Op::CLOSE => p.close_fd(a).map(|_| 0),
@@ -1283,6 +1291,17 @@ fn uname(out: u64, linux: bool) -> KResult<u64> {
 fn open(p: &Process, path: String, flags: u64) -> KResult<u64> {
     const O_DIRECTORY: u64 = 0x10000;
     const O_PATH: u64 = 0o10000000;
+    // Lock files and mkstemp count on it: of several programs that make the
+    // same new file, one gets it. They look and make in turns, one at a time.
+    static MAKING: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+    let new = flags & O_CREAT_EXCL == O_CREAT_EXCL && flags & O_PATH == 0;
+    let _turn = new.then(|| MAKING.lock());
+    if new {
+        p.sandbox.lock().check_read(&path)?;
+        if fs::stat(&path).is_ok() {
+            return Err(Errno::Exist);
+        }
+    }
     let is_dir = matches!(fs::stat(&path), Ok((fs::Kind::Dir, _)));
     // O_PATH: only a handle on the name (glibc uses it to look at a
     // symbolic link itself); nothing can be read or written through it.

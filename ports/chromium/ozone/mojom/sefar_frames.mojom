@@ -22,4 +22,7 @@ interface FrameHost {
 // In the process that draws.
 interface FrameSource {
   Start(pending_remote<FrameHost> host);
+  // What the graphics card drew, what not and why, for the page sefar://gpu:
+  // lines of text (crates/sefar-vk/src/meter.rs). Empty without such a card.
+  Meter() => (string lines);
 };

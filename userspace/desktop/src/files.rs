@@ -103,10 +103,30 @@ struct Choose {
     client: u32,
     /// A place to save in, under this name.
     save: Option<gui::Field>,
-    /// Pictures only.
-    pictures: bool,
+    kinds: Kinds,
+    /// The extension of the name offered.
+    end: Option<String>,
     /// There is such a file: "Replace it?" is being asked.
     replace: bool,
+}
+
+/// The files a program can be given.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Kinds {
+    Any,
+    Pictures,
+    /// Those with one of these extensions (never none).
+    Only(Vec<String>),
+}
+
+impl Kinds {
+    fn has(&self, name: &str) -> bool {
+        match self {
+            Kinds::Any => true,
+            Kinds::Pictures => is_picture(name),
+            Kinds::Only(e) => e.contains(&ext(name)),
+        }
+    }
 }
 
 pub enum Chosen {
@@ -120,6 +140,9 @@ const C_CRUMB: u32 = 3000;
 /// Copy what is selected to a USB drive: the drive by number.
 const C_SEND: u32 = 5000;
 const C_SEND_END: u32 = 5100;
+/// Open it with one of the things that open this kind of file, by place.
+const C_WITH: u32 = 5200;
+const C_WITH_END: u32 = 5206;
 /// The items, above every other code: a folder may hold any number.
 const C_ROW: u32 = 1 << 24;
 /// The tick of an item: selects it beside the others, or no more.
@@ -598,7 +621,7 @@ pub fn places(l: Lang) -> Vec<Place> {
 }
 
 /// The extension, lower case ("" if none).
-fn ext(name: &str) -> String {
+pub fn ext(name: &str) -> String {
     match name.rfind('.') {
         Some(i) if i > 0 => name[i + 1..].to_ascii_lowercase(),
         _ => String::new(),
@@ -725,12 +748,13 @@ impl Files {
 
     /// To choose a file for the program `client`, or a place for its text
     /// (`save`: the name to offer), starting in `dir`.
-    pub fn choosing(client: u32, save: Option<String>, pictures: bool, dir: Option<&str>) -> Files {
+    pub fn choosing(client: u32, save: Option<String>, kinds: Kinds, dir: Option<&str>) -> Files {
         let mut f = Files::new();
         let known = |name: &str| {
             let p = join(&f.path, name);
             is_dir(&p).then_some(p)
         };
+        let pictures = kinds == Kinds::Pictures;
         let first = if pictures { "Pictures" } else { "Documents" };
         let path = dir.map(String::from).or_else(|| known(first));
         f.path = path.unwrap_or_else(|| f.path.clone());
@@ -739,8 +763,10 @@ impl Files {
         } else {
             Field::None
         };
+        let end = save.as_deref().map(ext).filter(|e| !e.is_empty());
         f.choose = Some(Choose {
             client,
+            end,
             save: save.map(|name| {
                 // The program's own words: a name, never a path.
                 let name = name
@@ -754,7 +780,7 @@ impl Files {
                 n.place(name.rfind('.').unwrap_or(name.len()), true);
                 n
             }),
-            pictures,
+            kinds,
             replace: false,
         });
         f.grid = false;
@@ -775,7 +801,7 @@ impl Files {
     /// The title of its window, when it is not simply Files.
     pub fn title(&self, l: Lang) -> Option<&'static str> {
         let c = self.choose.as_ref()?;
-        Some(match (&c.save, c.pictures) {
+        Some(match (&c.save, c.kinds == Kinds::Pictures) {
             (Some(_), _) => tr(l, "Save as", "حفظ باسم"),
             (None, true) => tr(l, "Open a picture", "فتح صورة"),
             (None, false) => tr(l, "Open a file", "فتح ملف"),
@@ -809,7 +835,15 @@ impl Files {
             }
             return;
         };
-        let name = String::from(name.text().trim());
+        let mut name = String::from(name.text().trim());
+        // A program that knows its own kinds of file saves none without
+        // one, or it could not be opened again.
+        if let Kinds::Only(kinds) = &c.kinds
+            && !name.is_empty()
+            && !c.kinds.has(&name)
+        {
+            name = format!("{name}.{}", c.end.as_ref().unwrap_or(&kinds[0]));
+        }
         let full = join(&self.path, &name);
         let kind = os::stat(&full).map(|s| s.kind);
         self.note = if name.is_empty() || name.starts_with('.') || name.contains('/') {
@@ -846,12 +880,15 @@ impl Files {
     pub fn refresh(&mut self) {
         self.details = false;
         let trash = self.in_trash();
-        let pictures = self.choose.as_ref().is_some_and(|c| c.pictures);
-        let mut list: Vec<Entry> = os::readdir(&self.path)
-            .unwrap_or_default()
+        let kinds = self.choose.as_ref().map_or(Kinds::Any, |c| c.kinds.clone());
+        let mut names = os::readdir(&self.path).unwrap_or_default();
+        if crate::documents::mend(&self.path, &names) {
+            names = os::readdir(&self.path).unwrap_or_default();
+        }
+        let mut list: Vec<Entry> = names
             .into_iter()
             .filter(|(_, n)| !n.starts_with('.'))
-            .filter(|(k, n)| *k == 'd' || !pictures || is_picture(n))
+            .filter(|(k, n)| *k == 'd' || kinds.has(n))
             .map(|(k, name)| {
                 let full = join(&self.path, &name);
                 let (owner, mode) = os::perm(&full).unwrap_or((0, 0o644));
@@ -1216,6 +1253,16 @@ impl Files {
         };
         let full = join(&self.path, &e.name);
         v.push(item("Open", "فتح", C_OPEN));
+        if !trash && !e.dir && self.choose.is_none() && !is_picture(&e.name) {
+            // More than one thing opens it: name them.
+            let with = self.openers(&full, &e.name);
+            if with.len() > 1 {
+                for (n, tool) in with.iter().enumerate().take((C_WITH_END - C_WITH) as usize) {
+                    let t = tr(l, "Open with", "فتح بواسطة");
+                    v.push((format!("{t} {}", tool.name(l)), C_WITH + n as u32));
+                }
+            }
+        }
         if trash {
             v.push(item("Restore", "استعادة", C_RESTORE));
             v.push(item("Delete forever…", "حذف نهائي…", C_DELETE));
@@ -1280,8 +1327,8 @@ impl Files {
             self.update = Some(full);
         } else if is_picture(&e.name) {
             self.open = Some((Tool::Images, full));
-        } else if opens_as_text(&full, &e.name) {
-            self.open = Some((Tool::Editor, full));
+        } else if let Some(tool) = self.openers(&full, &e.name).into_iter().next() {
+            self.open = Some((tool, full));
         } else {
             self.note = tr(
                 l,
@@ -1290,6 +1337,16 @@ impl Files {
             )
             .into();
         }
+    }
+
+    /// What opens the file `name`, the one a double click uses first: an
+    /// installed app that says it opens this kind, then the text editor.
+    fn openers(&self, full: &str, name: &str) -> Vec<Tool> {
+        let mut v = crate::userapps::openers(&ext(name));
+        if opens_as_text(full, name) {
+            v.push(Tool::Editor);
+        }
+        v
     }
 
     /// The paths selected that may be copied or moved. What may not is left
@@ -1715,6 +1772,16 @@ impl Files {
             C_PASTE => self.paste(l),
             C_ALL => self.pick_all(),
             C_SEND..C_SEND_END => self.send_to((code - C_SEND) as usize, l),
+            C_WITH..C_WITH_END => {
+                if let Some(e) = self.one().and_then(|i| self.entries.get(i)) {
+                    let full = join(&self.path, &e.name);
+                    let with = self.openers(&full, &e.name);
+                    self.open = with
+                        .into_iter()
+                        .nth((code - C_WITH) as usize)
+                        .map(|t| (t, full));
+                }
+            }
             C_EMPTY_TRASH => {
                 self.emptying = !self.entries.is_empty();
                 self.confirm = false;

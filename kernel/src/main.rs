@@ -194,12 +194,18 @@ extern "C" fn _start(info: *const boot_info::BootInfo) -> ! {
 /// Also runs the firmware's event handlers and reads the battery (every
 /// 5 s, or when it says it changed).
 fn power_button_thread() {
-    let mut tick = 0u64;
+    // SCI and brightness requests wake this worker. Keep an independent
+    // deadline so repeated notifications cannot postpone a battery read.
+    let mut next = time::uptime_us() + 5_000_000;
     loop {
-        time::sleep_ms(50);
-        tick += 1;
+        power::wait_for_work(next);
         power::handle_gpes();
-        power::poll_battery(tick, 100);
+        let now = time::uptime_us();
+        let due = now >= next;
+        if due {
+            next = now.saturating_add(5_000_000);
+        }
+        power::poll_battery(due);
         backlight::run_pending();
         if !acpi::take_press() {
             continue;

@@ -1,0 +1,15 @@
+# The spreadsheet without its window: cells, formulas, number formats, undo
+# and files. No system call in it, so it is tested on the developer's
+# computer: `cargo test` here.
+[package]
+name = "sheet-core"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[dependencies]
+
+# For the tests here: a number too large stops them.
+[profile.release]
+overflow-checks = true
+debug-assertions = true

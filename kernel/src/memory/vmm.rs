@@ -41,6 +41,9 @@ pub mod flags {
 use flags::*;
 
 const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+// Non-present ELF data page. Address bits hold a byte offset
+// into the image pinned by this address space, never a physical frame.
+const IMAGE_DATA: u64 = 1 << 54;
 const HUGE_SIZE: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub enum MapError {
 
 /// A top-level page table (PML4) identified by its physical address.
 pub struct AddressSpace {
+    // Released after Drop dismantles every borrowed executable mapping.
+    pub(crate) program: Option<alloc::sync::Arc<crate::fs::demand::Image>>,
     pml4: u64,
     /// Window `[floor, top)` below the mapped user stack that is mapped on
     /// first touch (the stack grows down into it); empty for none.
@@ -82,6 +87,7 @@ pub fn allows(virt: u64, fl: u64, write: bool, exec: bool, writing: bool) -> boo
 }
 
 pub static KERNEL_SPACE: SpinLock<AddressSpace> = SpinLock::new(AddressSpace {
+    program: None,
     pml4: 0,
     stack: (0, 0),
     twin: 0,
@@ -112,6 +118,7 @@ impl AddressSpace {
     /// Allocate an empty address space.
     pub fn new() -> Result<Self, MapError> {
         Ok(Self {
+            program: None,
             pml4: pmm::alloc_zeroed().ok_or(MapError::OutOfMemory)?,
             stack: (0, 0),
             twin: 0,
@@ -263,13 +270,36 @@ impl AddressSpace {
         Ok(())
     }
 
+    pub(crate) fn promise_image(
+        &mut self,
+        virt: u64,
+        offset: u64,
+        flags: u64,
+    ) -> Result<(), MapError> {
+        debug_assert_eq!(offset & ADDR_MASK, offset);
+        self.map_lazy(virt, flags)?;
+        *self.leaf(virt).unwrap() |= IMAGE_DATA | offset;
+        Ok(())
+    }
+
+    /// Move the whole promise, including any file offset, before
+    /// dropping its original slot. Keep the old entry on allocation failure.
+    pub(crate) fn move_promise(&mut self, old: u64, new: u64) -> Result<(), MapError> {
+        let entry = *self.leaf(old).unwrap();
+        debug_assert_eq!(entry & (PRESENT | LAZY), LAZY);
+        self.map_lazy(new, entry)?;
+        *self.leaf(new).unwrap() = entry;
+        self.unmap_4k(old);
+        Ok(())
+    }
+
     /// The flags of a promised page at `virt` (None: not a promised page).
     pub fn lazy_flags(&self, virt: u64) -> Option<u64> {
         let e = *self.leaf(virt)?;
-        (e & PRESENT == 0 && e & LAZY != 0).then_some(e & !LAZY)
+        (e & PRESENT == 0 && e & LAZY != 0).then_some(e & !(LAZY | IMAGE_DATA | ADDR_MASK))
     }
 
-    /// Give the promised page at `virt` its zeroed frame. Ok(false) if it
+    /// Populate a promised anonymous or private ELF page on first access. Ok(false) if it
     /// is not a promised page.
     pub fn fault_in(&mut self, virt: u64) -> Result<bool, MapError> {
         let Some(e) = self.leaf(virt) else {
@@ -278,8 +308,22 @@ impl AddressSpace {
         if *e & PRESENT != 0 || *e & LAZY == 0 {
             return Ok(false);
         }
-        let frame = pmm::alloc_zeroed().ok_or(MapError::OutOfMemory)?;
-        *e = frame | (*e & !(ADDR_MASK | LAZY)) | PRESENT;
+        let frame = if *e & IMAGE_DATA != 0 {
+            let at = (*e & ADDR_MASK) as usize;
+            let shared = *e & READ_ONLY_VIEW != 0;
+            if shared && *e & (WRITABLE | COW | NOT_OWNED) != NOT_OWNED
+                || !shared && *e & NOT_OWNED != 0
+            {
+                return Err(MapError::AlreadyMapped);
+            }
+            self.program
+                .as_ref()
+                .and_then(|p| p.frame(at, shared).ok())
+                .ok_or(MapError::OutOfMemory)?
+        } else {
+            pmm::alloc_zeroed().ok_or(MapError::OutOfMemory)?
+        };
+        *e = frame | (*e & !(ADDR_MASK | LAZY | IMAGE_DATA)) | PRESENT;
         regs::invlpg(virt);
         self.mirror(virt);
         crate::perf::LAZY_FAULTS.inc();
@@ -312,7 +356,10 @@ impl AddressSpace {
                 return false;
             }
             // A promised page keeps its promise with the new flags.
-            *e = (f(*e & !LAZY) & !(ADDR_MASK | PRESENT)) | LAZY;
+            let backing = *e & (IMAGE_DATA | ADDR_MASK);
+            *e = (f(*e & !(LAZY | IMAGE_DATA | ADDR_MASK)) & !(ADDR_MASK | PRESENT))
+                | LAZY
+                | backing;
             return true;
         }
         *e = (*e & ADDR_MASK) | (f(*e & !ADDR_MASK) & !ADDR_MASK) | PRESENT;
@@ -487,7 +534,8 @@ impl AddressSpace {
         if self.twin != 0 {
             return Err(MapError::AlreadyMapped);
         }
-        let child = AddressSpace::new_user()?;
+        let mut child = AddressSpace::new_user()?;
+        child.program = self.program.clone();
         fn copy(src: u64, dst: u64, level: u32) -> Result<(), MapError> {
             let (s, d) = (table(src), table(dst));
             let n = if level == 4 { 256 } else { 512 };

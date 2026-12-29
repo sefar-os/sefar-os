@@ -1,0 +1,29 @@
+# The spreadsheet's window. What it works with (cells, formulas, files) is in
+# core/, which knows nothing of the system. Its id, name and version are in
+# sefar.toml; `ssdk build` builds it.
+[package]
+name = "sheet"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[[bin]]
+name = "sheet"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The SDK, through the link ssdk keeps to its SDK folder.
+sefar-sdk = { path = ".sefar-sdk/sdk" }
+sheet-core = { path = "core" }
+
+[workspace]
+exclude = ["core", "bench"]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"

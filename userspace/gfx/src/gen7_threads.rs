@@ -15,9 +15,9 @@ use alloc::vec::Vec;
 use core::fmt::Arguments;
 
 /// Only in a build that asks for it, until a real card has shown it.
-pub(super) const MORE: bool = cfg!(test) || option_env!("SEFAR_GEN7_THREADS").is_some();
+pub(super) const MORE: bool = BUILT.threads;
 
-/// Volume 2 part 1: 3.2.1.2, 11.2.2 and 1.7.1.
+/// Its numbers are the card's business (`put`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Crew {
     pub corners: u32,
@@ -26,37 +26,6 @@ pub struct Crew {
     /// So many corners are on the way at once, 128 bytes each: of a multiple
     /// of eight.
     pub places: u32,
-}
-impl Crew {
-    /// The manual names two numbers for each and not which card has which:
-    /// the smaller are right for both.
-    pub const FEW: Self = Self {
-        corners: 36,
-        pixels: 40,
-        places: 64,
-    };
-    /// An HD Graphics 4000 has the larger: 128 threads for corners, 172 for
-    /// pixels, 704 places (Mesa, MIT licence: `intel_device_info_ivb_gt2` in
-    /// src/intel/dev/intel_device_info.c, and 8086:0166 in crocus_pci_ids.h).
-    /// But 172 are for a card that does not deal its pixels out in squares
-    /// (GT_MODE); this one does, and then the manual allows 86, "to avoid
-    /// potential deadlock".
-    pub const MANY: Self = Self {
-        corners: 128,
-        pixels: 86,
-        places: 704,
-    };
-
-    /// Where the places of all other stages, which have none, begin: after
-    /// those of corners, which begin at 8 KiB. In 8 KiB.
-    fn after(self) -> u32 {
-        1 + (self.places * 128).div_ceil(8192)
-    }
-    /// What the four stages in front of the pixels are told of their places.
-    pub(super) fn rooms(self) -> [u32; 4] {
-        let none = self.after() << 25;
-        [1 << 25 | 1 << 16 | self.places, none, none, 1 << 25]
-    }
 }
 impl Default for Crew {
     fn default() -> Self {
@@ -86,6 +55,7 @@ impl Engine {
         open: &impl Fn(&mut D, usize, usize),
         say: &mut dyn FnMut(Arguments),
     ) -> Done<bool> {
+        begins(io, format_args!("threads, {}", Crew::MANY));
         self.apps.crew = Crew::MANY;
         let done = self.many_are_right(io, shared, open, say);
         let good = match done {

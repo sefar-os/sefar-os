@@ -11,6 +11,9 @@
 //! what it leaves open, and that is found out here.
 use super::*;
 
+#[path = "gen7_four.rs"]
+pub mod four;
+
 /// How they lie: what the manual does not say of this machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tiles {
@@ -25,6 +28,8 @@ pub struct Rest {
     pub tiles: Tiles,
     /// Which of [`NAMES`] are right.
     pub right: [bool; ROWS],
+    /// With four samples a pixel.
+    pub four: four::Four,
 }
 impl Rest {
     pub fn any(&self) -> bool {
@@ -144,13 +149,11 @@ impl<D: Io> Trial<'_, D> {
         }
         fill(self.io, super::STENCILS, words.into_iter());
 
-        let serial = self.engine.next()?;
+        let (serial, ahead) = (self.engine.next()?, self.engine.ahead);
         let start = self.io.now();
         awake(self.io, |io| {
-            if !wait(io, WAKE_MODE, 32, 32) {
-                return Err("the render engine cannot be kept awake");
-            }
-            let words = picture.put(io, None, serial);
+            may_draw(io)?;
+            let words = picture.put(io, ahead, serial);
             DRAW.run(io, words, serial, &mut Stages::default())
         })?;
         self.drew += self.io.now().wrapping_sub(start);
@@ -182,7 +185,7 @@ fn depths_in_tiles(t: &Texture, turned: bool) -> Vec<u32> {
 }
 
 pub(in super::super) struct Row {
-    draws: Vec<Test>,
+    pub draws: Vec<Test>,
     /// What it cannot do without.
     needs: &'static [usize],
 }
@@ -427,7 +430,8 @@ fn given() -> Vec<Test> {
     (0..).zip(ways).map(one).collect()
 }
 
-fn moved() -> Vec<Test> {
+/// `across`: so many pixels wide is one of its walls.
+fn moved(across: f32) -> Vec<Test> {
     // Over a wall another as far as told, which is seen if it is moved far
     // enough: steps alone, slopes alone, and larger steps.
     let ways = [
@@ -444,7 +448,7 @@ fn moved() -> Vec<Test> {
     for (n, (steps, slope, least, far)) in (0..).zip(ways) {
         let at = cell(n, 4, 2);
         // The depth goes on by 0.0008 from pixel to pixel.
-        let rise = if slope == 0.0 { 0.0 } else { 0.0008 * 54.84 };
+        let rise = if slope == 0.0 { 0.0 } else { 0.0008 * across };
         let z = [0.6, 0.6 + rise, 0.6, 0.6 + rise];
         let mut wall = plain("", leaning(at, z, [RED; 4]));
         wall.state.depth = always(Compare::Always, true);
@@ -547,21 +551,28 @@ fn lines() -> Vec<Test> {
     vec![list, strip, cut]
 }
 
-fn points() -> Done<Vec<Test>> {
+/// Eight points: where, and how wide.
+type Squares = [(f32, f32, f32); 8];
+/// The card keeps eighths of a pixel of a width and drops the rest (3DSTATE_SF,
+/// Point Width, U8.3): asked for 2.7, a Samsung NP350V5C's drew 2.625, as
+/// right as can be, and was called wrong for it. So only eighths here.
+const SQUARES: Squares = [
+    (-0.7113, -0.6917, 1.0),
+    (-0.4717, -0.7123, 2.625),
+    (-0.1171, -0.6733, 7.25),
+    (0.4313, -0.5179, 64.125),
+    (-0.4719, 0.3917, 120.875),
+    // Its middle lies outside.
+    (1.0713, 0.7171, 77.625),
+    // Less than there is: one pixel.
+    (0.3719, 0.6113, 0.2),
+    (0.5171, 0.6119, 12.5),
+];
+
+pub(in super::super) fn points(sizes: Squares) -> Done<Vec<Test>> {
     let words = sefar_3d::point_programs();
     let vertex = Program::new(&words[0], Stage::Vertex)?;
     let pixel = Program::new(&words[1], Stage::Fragment)?;
-    let sizes = [
-        (-0.7113, -0.6917, 1.0),
-        (-0.4717, -0.7123, 2.7),
-        (-0.1171, -0.6733, 7.31),
-        (0.4313, -0.5179, 64.23),
-        (-0.4719, 0.3917, 120.9),
-        // Its middle lies outside.
-        (1.0713, 0.7171, 77.7),
-        (0.3719, 0.6113, 0.2),
-        (0.5171, 0.6119, 12.6),
-    ];
     let corner = |(x, y, size): (f32, f32, f32)| [x, y, 0.5, 1.0, 0.2, 0.4, 0.7, size];
     let shape = |vertex: &Program| {
         Some(Shape {
@@ -652,10 +663,10 @@ pub(in super::super) fn rows() -> Done<[Row; ROWS]> {
         row(stencils(), &[DEPTHS_STAY]),
         row(ranges(), &[DEPTHS_STAY]),
         row(given(), &[]),
-        row(moved(), &[DEPTHS_STAY]),
+        row(moved(54.84), &[DEPTHS_STAY]),
         row(strips(), &[]),
         row(lines(), &[]),
-        row(points()?, &[]),
+        row(points(SQUARES)?, &[]),
         row(looks(), &[DEPTHS_STAY]),
     ])
 }

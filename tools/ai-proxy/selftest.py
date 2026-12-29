@@ -44,6 +44,8 @@ def post(port: int, text: str, token: str = "selftest-token") -> str:
 
 # DeepSeek: replace urlopen for the API call only.
 sent = {}
+local = {}
+LOCAL_PLAN = {"say": PLAN["steps"][0]["args"][0], "steps": PLAN["steps"][1:]}
 real_urlopen = urllib.request.urlopen
 
 
@@ -61,6 +63,10 @@ def fake_urlopen(req, timeout=None):
         reply = {"choices": [{"finish_reason": "stop",
                               "message": {"content": json.dumps(PLAN)}}]}
         return FakeResponse(json.dumps(reply).encode())
+    if getattr(req, "full_url", "") == ai_proxy.LOCAL_URL:
+        local.update(json.loads(req.data), auth=req.get_header("Authorization"))
+        return FakeResponse(json.dumps({"done_reason": "stop",
+                                        "message": {"content": json.dumps(LOCAL_PLAN)}}).encode())
     return real_urlopen(req, timeout=timeout) if timeout else real_urlopen(req)
 
 
@@ -77,6 +83,15 @@ del os.environ["DEEPSEEK_API_KEY"]
 assert "no DeepSeek API key" in post(18091, "hi")
 assert post(18091, "hi", token="wrong").startswith("HTTP 401"), "a wrong token is refused"
 print("deepseek: ok")
+
+# Local: Ollama on this machine, no key.
+threading.Thread(target=ai_proxy.serve, args=("127.0.0.1", 18093, False, "local", "selftest-token", "small"), daemon=True).start()
+time.sleep(0.5)
+check(post(18093, "اكتب ملاحظة"))
+assert ai_proxy.LOCAL_URL.startswith("http://127.0.0.1:"), "local means this machine"
+assert local["model"] == "small" and local["auth"] is None and local["format"] == ai_proxy.LOCAL_SCHEMA
+assert set(ai_proxy.ARITY) | {"say"} == set(ai_proxy.TOOLS), "every tool, and only tools"
+print("local: ok")
 
 # Claude: a stand-in SDK client, if the SDK is installed.
 try:

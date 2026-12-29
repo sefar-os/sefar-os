@@ -5,23 +5,23 @@
 use crate::{
     card::{self, Goal},
     format::{Kind, Vertex},
+    meter::{self, Refused},
     object::*,
     record::{Cmd, Mark},
     say,
     vk::*,
 };
 use sefar_3d::{
-    Area, Attribute, Blend, Change, Compare, Cull, Depth, Draw, Factor, Format, Indices, Layout,
-    Levels, Live, Look, Marks, Offset, PUSH, Pipeline as Shapes, Program, Reference, Renderer,
-    Small, State, Stencil, Sum, Target, Texture, Topology, shader::Special, wire::Stored,
+    Area, Attribute, Blend, Change, Compare, Cover, Cull, Depth, Draw, Factor, Finished, Format,
+    Indices, Layout, Levels, Live, Look, Marks, Offset, PUSH, Pipeline as Shapes, Program,
+    Reference, Renderer, Small, State, Stencil, Sum, Target, Texture, Topology, shader::Special,
+    wire::Stored,
 };
 use std::{
     collections::BTreeMap,
     ffi::CStr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    ops::Range,
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 /// Most a program can push.
@@ -50,12 +50,14 @@ pub struct Drawing {
     plain: Shapes,
     others: Mutex<BTreeMap<Kept, Arc<Shapes>>>,
     /// The graphics card did not take a draw with it.
-    refused: AtomicBool,
+    refused: Refused,
     inputs: Vec<Input>,
     /// By number: bytes from one to the next, and whether they are for
     /// instances.
     lists: BTreeMap<u32, (usize, bool)>,
     topology: Topology,
+    /// It draws four samples a pixel, and which of them.
+    four: Option<Cover>,
     /// The program asks for the vertex's own number.
     by_number: bool,
     /// Where they are not set by a command.
@@ -176,6 +178,17 @@ pub unsafe fn drawing(c: &GraphicsPipelineCreateInfo) -> Result<Drawing, &'stati
             front_against_clock: faces.front_face == FRONT_FACE_COUNTER_CLOCKWISE,
             ..State::default()
         };
+        let four = match c.p_multisample_state.as_ref() {
+            Some(m) if m.rasterization_samples == SAMPLE_COUNT_4_BIT => Some(Cover {
+                mask: m.p_sample_mask.as_ref().map_or(15, |v| *v as u8 & 15),
+                by_opacity: m.alpha_to_coverage_enable != 0,
+                opaque: m.alpha_to_one_enable != 0,
+            }),
+            Some(m) if m.rasterization_samples > SAMPLE_COUNT_1_BIT => {
+                return Err("this many samples");
+            }
+            _ => None,
+        };
         let mut live = Live::default();
         if faces.depth_bias_enable != 0 {
             live.offset.steps = faces.depth_bias_constant_factor;
@@ -266,10 +279,11 @@ pub unsafe fn drawing(c: &GraphicsPipelineCreateInfo) -> Result<Drawing, &'stati
             by_number: (plain.vertex.special_in.iter()).any(|s| s.0 == Special::VertexIndex),
             plain,
             others: Mutex::default(),
-            refused: AtomicBool::new(false),
+            refused: Refused::default(),
             inputs,
             lists,
             topology,
+            four,
             viewport: viewport.and_then(|v| v.p_viewports.as_ref()).copied(),
             scissor: scissor.and_then(|v| v.p_scissors.as_ref()).copied(),
             moves: faces.depth_bias_enable != 0,
@@ -378,6 +392,12 @@ impl Drawing {
         live
     }
 
+    /// Its vertices are worked out here, also for the card: the program looks
+    /// at pictures, or nothing is given to it.
+    fn finished_here(&self) -> bool {
+        !self.plain.vertex.textures.is_empty() || self.inputs.is_empty()
+    }
+
     fn kept(&self, k: Kept) -> Arc<Shapes> {
         let mut others = self.others.lock().unwrap_or_else(|e| e.into_inner());
         let new = |k: &Kept| {
@@ -452,6 +472,153 @@ impl Default for Run {
     }
 }
 
+/// Points, lines or triangles, as many as go to the card at once.
+struct Mesh {
+    topology: Topology,
+    /// Numbers of vertices in their buffers.
+    known: Vec<u32>,
+    /// Without an order: the first of those that counts.
+    first: u32,
+    /// Which of `known`; for instances after the first, of all theirs.
+    order: Option<Vec<u32>>,
+    instances: Range<u32>,
+}
+impl Mesh {
+    /// Corners, all instances together.
+    fn count(&self) -> u32 {
+        let all = self.known.len() * self.instances.len();
+        self.order
+            .as_ref()
+            .map_or(all - self.first as usize, Vec::len) as u32
+    }
+
+    /// Parts of at most `most` words, a vertex `each` of them, in the order
+    /// in which they are drawn.
+    fn split(
+        self,
+        each: usize,
+        most: usize,
+        mut part: impl FnMut(&Mesh) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let words = |m: &Mesh| m.known.len() * each + m.order.as_ref().map_or(0, Vec::len);
+        if self.instances.len() == 1 && words(&self) <= most {
+            return part(&self);
+        }
+        // Without neighbours they can be put together and taken apart.
+        let count = self.order.as_ref().map_or(self.known.len(), Vec::len);
+        let (topology, places) = self.topology.alone(count);
+        let plain = self.order.is_none() && topology == self.topology;
+        let mut one = Mesh {
+            topology,
+            known: self.known,
+            first: 0,
+            order: match self.order {
+                Some(list) => Some(places.iter().map(|n| list[*n as usize]).collect()),
+                None if plain => None,
+                None => Some(places),
+            },
+            instances: 0..0,
+        };
+        if plain {
+            one.known.truncate(count - count % topology.corners());
+        }
+        if one.known.is_empty() {
+            return Ok(());
+        }
+        let fits = most / words(&one).max(1);
+        if fits > 0 {
+            // Several instances at once.
+            let list = one.order.take();
+            let vertices = one.known.len() as u32;
+            for from in self.instances.clone().step_by(fits) {
+                let end = from.saturating_add(fits as u32).min(self.instances.end);
+                one.instances = from..end;
+                if one.order.as_ref().map(Vec::len)
+                    != list.as_ref().map(|l| l.len() * (end - from) as usize)
+                {
+                    one.order = list.as_ref().map(|l| {
+                        let turns = 0..end - from;
+                        turns
+                            .flat_map(|t| l.iter().map(move |n| n + t * vertices))
+                            .collect()
+                    });
+                }
+                part(&one)?;
+            }
+            return Ok(());
+        }
+        // Several parts of one instance, each with the vertices it uses.
+        let order = one
+            .order
+            .unwrap_or_else(|| (0..one.known.len() as u32).collect());
+        let mut place = vec![(usize::MAX, 0u32); one.known.len()];
+        let mut parts = Vec::new();
+        let mut now = (Vec::new(), Vec::new());
+        for some in order.chunks_exact(topology.corners()) {
+            if now.0.len() * each + now.1.len() + some.len() * (each + 1) > most {
+                parts.push(core::mem::take(&mut now));
+            }
+            for &n in some {
+                let known = &mut place[n as usize];
+                if known.0 != parts.len() {
+                    *known = (parts.len(), now.0.len() as u32);
+                    now.0.push(one.known[n as usize]);
+                }
+                now.1.push(known.1);
+            }
+        }
+        parts.push(now);
+        let mut parts: Vec<Mesh> = parts
+            .into_iter()
+            .map(|(known, order)| Mesh {
+                topology,
+                known,
+                first: 0,
+                order: Some(order),
+                instances: 0..0,
+            })
+            .collect();
+        for i in self.instances {
+            for m in &mut parts {
+                m.instances = i..i + 1;
+                part(m)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Which vertices a list names, each once and in rising order, and which of
+/// those each of the list is.
+fn numbers(list: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let (Some(&first), Some(&last)) = (list.iter().min(), list.iter().max()) else {
+        return (Vec::new(), Vec::new());
+    };
+    let span = (last - first) as usize + 1;
+    if span > list.len() * 8 + 1024 {
+        // Far apart from each other.
+        let mut known = list.to_vec();
+        known.sort_unstable();
+        known.dedup();
+        let at = |v: &u32| known.partition_point(|k| k < v) as u32;
+        let order = list.iter().map(at).collect();
+        return (known, order);
+    }
+    let mut at = vec![u32::MAX; span];
+    for v in list {
+        at[(v - first) as usize] = 0;
+    }
+    let mut known = Vec::with_capacity(span);
+    for (v, at) in (first..=last).zip(&mut at) {
+        if *at == 0 {
+            *at = known.len() as u32;
+            known.push(v);
+        }
+    }
+    let order = list.iter().map(|v| at[(v - first) as usize]).collect();
+    (known, order)
+}
+
 /// Which vertices a draw is of.
 enum Order<'a> {
     From(u32),
@@ -499,6 +666,7 @@ impl Seen {
             at,
             levels: self.levels,
             cube: self.cube,
+            tiled: false,
         })
     }
 }
@@ -508,6 +676,7 @@ impl Run {
     /// All that the command names is held, and in use by nobody else.
     pub unsafe fn go(&mut self, c: &Cmd) {
         if let Err(why) = unsafe { self.one(c) } {
+            meter::count(meter::Kind::Never, why);
             say(why);
         }
     }
@@ -538,8 +707,14 @@ impl Run {
                 Cmd::NextSubpass => {
                     let pass = self.pass.as_mut().ok_or("no pass")?;
                     pass.subpass += 1;
+                    let part = pass.subpass - 1;
+                    pass.put_together(part)?;
                 }
-                Cmd::EndPass => self.pass = None,
+                Cmd::EndPass => {
+                    if let Some(p) = self.pass.take() {
+                        p.put_together(p.subpass)?;
+                    }
+                }
                 Cmd::Pipeline(p) => self.pipeline = *p,
                 Cmd::Vertices { first, all } => {
                     let all = (*first..).zip(all.iter().copied());
@@ -599,28 +774,23 @@ impl Run {
                     count,
                     instances,
                     first,
-                    first_instance,
+                    first_instance: i,
                 } => {
-                    for i in 0..*instances {
-                        self.draw(
-                            Order::From(*first),
-                            *count,
-                            first_instance.saturating_add(i),
-                        )?;
-                    }
+                    self.draw(
+                        Order::From(*first),
+                        *count,
+                        *i..i.saturating_add(*instances),
+                    )?;
                 }
                 Cmd::DrawIndexed {
                     count,
                     instances,
                     first,
                     add,
-                    first_instance,
+                    first_instance: i,
                 } => {
                     let list = self.list(*first, *count, *add)?;
-                    for i in 0..*instances {
-                        let i = first_instance.saturating_add(i);
-                        self.draw(Order::List(&list), *count, i)?;
-                    }
+                    self.draw(Order::List(&list), *count, *i..i.saturating_add(*instances))?;
                 }
                 Cmd::ClearAttachments { what, areas } => self.clear(what, areas)?,
                 Cmd::ClearColor {
@@ -632,9 +802,7 @@ impl Run {
                     let c = i.color().ok_or("a picture without colours")?;
                     for (side, level) in ranges.iter().flat_map(|r| each(i, r)) {
                         let all = whole(i, level);
-                        fill(i.texels_from(side, level), i.pitch(), &all, |t| {
-                            *t = c.pack(*color)
-                        });
+                        fill_colors(i, (side, level), &all, c.pack(*color));
                     }
                 }
                 Cmd::ClearDepth {
@@ -679,13 +847,31 @@ impl Run {
                     }
                 }
                 Cmd::Download { from, to, parts } => {
+                    card::copies("a picture read back");
                     for p in parts {
                         copy(get(*to), get(*from), p, false)?;
                     }
                 }
                 Cmd::CopyImage { from, to, parts } => {
+                    let (from, to) = (get::<Image>(*from), get::<Image>(*to));
                     for p in parts {
-                        copy_image(get(*from), get(*to), p)?;
+                        let end = |o: Offset3D| Offset3D {
+                            x: o.x.saturating_add_unsigned(p.extent.width),
+                            y: o.y.saturating_add_unsigned(p.extent.height),
+                            z: 1,
+                        };
+                        let as_blit = ImageBlit {
+                            src_subresource: p.src_subresource,
+                            src_offsets: [p.src_offset, end(p.src_offset)],
+                            dst_subresource: p.dst_subresource,
+                            dst_offsets: [p.dst_offset, end(p.dst_offset)],
+                        };
+                        // The bytes as they are, so no other format.
+                        if from.color() == to.color() && put_over(from, to, &as_blit) {
+                            continue;
+                        }
+                        card::copies("a picture copied into another");
+                        copy_image(from, to, p)?;
                     }
                 }
                 Cmd::Blit {
@@ -695,7 +881,24 @@ impl Run {
                     linear,
                 } => {
                     for p in parts {
+                        if put_over(get(*from), get(*to), p) {
+                            continue;
+                        }
+                        card::copies("a picture scaled into another");
                         blit(get(*from), get(*to), p, *linear)?;
+                    }
+                }
+                Cmd::Resolve { from, to, parts } => {
+                    for p in parts {
+                        let (a, b) = (&p.src_subresource, &p.dst_subresource);
+                        let to: (&Image, _, _) = (get(*to), b.base_array_layer, b.mip_level);
+                        let (x, y) = (p.dst_offset.x, p.dst_offset.y);
+                        let moved = (p.src_offset.x - x, p.src_offset.y - y);
+                        if a.aspect_mask != IMAGE_ASPECT_COLOR_BIT {
+                            return Err("samples of depths put together");
+                        }
+                        let r = (x, y, p.extent.width, p.extent.height);
+                        resolve(get(*from), to, r, moved)?;
                     }
                 }
                 Cmd::Event(e, on) => get::<Flag>(*e).0.store(*on, Ordering::Release),
@@ -752,13 +955,70 @@ impl Run {
         Ok(all.map(|b| one(b).wrapping_add_signed(add)).collect())
     }
 
-    unsafe fn draw(&mut self, order: Order, count: u32, instance: u32) -> Result<(), &'static str> {
-        unsafe {
-            if count == 0 || self.pipeline == 0 {
-                return Ok(());
+    /// A draw, in parts that the card has room for.
+    unsafe fn draw(
+        &mut self,
+        order: Order,
+        count: u32,
+        instances: Range<u32>,
+    ) -> Result<(), &'static str> {
+        const MOST: u32 = 1 << 24;
+        if count == 0 || instances.is_empty() || self.pipeline == 0 {
+            return Ok(());
+        }
+        if count > MOST {
+            return Err("too many vertices at once");
+        }
+        let d = unsafe { get::<Pipeline>(self.pipeline) }.drawing.as_ref();
+        let d = d.map_err(|why| *why)?;
+        if d.by_number {
+            // The program looks at the numbers: they stay as they are.
+            let (first, last, order) = match order {
+                Order::From(first) => (first, first.checked_add(count - 1), None),
+                Order::List(list) => (0, list.iter().max().copied(), Some(list.to_vec())),
+            };
+            let last = last.filter(|n| *n < MOST).ok_or("a vertex out of range")?;
+            let mut mesh = Mesh {
+                topology: d.topology,
+                known: (0..last + 1).collect(),
+                first,
+                order,
+                instances: 0..0,
+            };
+            for i in instances {
+                mesh.instances = i..i + 1;
+                unsafe { self.part(d, &mesh)? };
             }
-            let d = get::<Pipeline>(self.pipeline).drawing.as_ref();
-            let d = d.map_err(|why| *why)?;
+            return Ok(());
+        }
+        let (known, order) = match order {
+            Order::From(first) => {
+                let end = first.checked_add(count).ok_or("a vertex out of range")?;
+                ((first..end).collect(), None)
+            }
+            Order::List(list) => {
+                let (known, order) = numbers(list);
+                (known, Some(order))
+            }
+        };
+        let mesh = Mesh {
+            topology: d.topology,
+            known,
+            first: 0,
+            order,
+            instances,
+        };
+        // As they come, or as the program leaves them: whichever is more.
+        let each = d.inputs.len().max(match d.finished_here() {
+            true => d.plain.links.len().div_ceil(4) + 2,
+            false => 0,
+        });
+        mesh.split(each * 4, card::MOST_WORDS, |m| unsafe { self.part(d, m) })
+    }
+
+    /// One of its parts.
+    unsafe fn part(&mut self, d: &Drawing, m: &Mesh) -> Result<(), &'static str> {
+        unsafe {
             let now = self.pass.as_ref().ok_or("a draw outside a pass")?;
             let sub = get::<Pass>(now.pass).subpasses.get(now.subpass);
             let sub = sub.ok_or("a pass without this part")?;
@@ -771,37 +1031,17 @@ impl Run {
             let to = color.or(depth).ok_or("nothing to draw into")?;
             let picture = get::<Image>(to.image);
             let (width, height) = picture.layout.size(to.level);
+            if d.four.is_some() != picture.four {
+                return Err("a picture of other samples than its pipeline");
+            }
+            let samples = picture.samples();
 
-            // The vertices, one after the other in one shape.
-            const MOST: u32 = 1 << 22;
-            let (known, order): (Vec<u32>, Option<Vec<u32>>) = match order {
-                _ if count > MOST => return Err("too many vertices at once"),
-                Order::From(first) => {
-                    let end = first.checked_add(count).ok_or("a vertex out of range")?;
-                    let first = if d.by_number { 0 } else { first };
-                    if end - first > MOST {
-                        return Err("too many vertices at once");
-                    }
-                    ((first..end).collect(), None)
-                }
-                Order::List(list) if d.by_number => {
-                    let last = list.iter().max().copied().unwrap_or(0);
-                    if last > MOST {
-                        return Err("too many vertices at once");
-                    }
-                    ((0..last + 1).collect(), Some(list.to_vec()))
-                }
-                Order::List(list) => {
-                    let mut known = list.to_vec();
-                    known.sort_unstable();
-                    known.dedup();
-                    let at = |v: &u32| known.partition_point(|k| k < v) as u32;
-                    let order = list.iter().map(at).collect();
-                    (known, Some(order))
-                }
-            };
+            // The vertices, one after the other in one shape, for each
+            // instance again.
+            let known = &m.known;
             let each = d.inputs.len() * 16;
-            let mut vertices = vec![0u8; known.len() * each];
+            let whole = known.len() * each;
+            let mut vertices = vec![0u8; whole * m.instances.len()];
             for (n, i) in d.inputs.iter().enumerate() {
                 let (stride, by_instance) = d.lists.get(&i.binding).copied().unwrap_or((0, false));
                 let list = self.vertices.get(&i.binding).filter(|l| l.0 != 0);
@@ -814,18 +1054,27 @@ impl Run {
                     let bytes = get::<Buffer>(buffer).at.part(at, i.shape.bytes());
                     i.shape.read(bytes).unwrap_or(nothing)
                 };
-                let same = (by_instance || stride == 0)
-                    .then(|| read(if by_instance { instance } else { 0 }));
-                for (k, &v) in known.iter().enumerate() {
-                    let four = same.unwrap_or_else(|| read(v));
+                let put = |vertices: &mut [u8], k: usize, four: [u32; 4]| {
                     let at = k * each + n * 16;
-                    for (to, v) in vertices[at..at + 16]
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(four)
-                    {
-                        to.copy_from_slice(&v.to_le_bytes());
+                    let to = vertices[at..at + 16].as_chunks_mut::<4>().0;
+                    for (to, v) in to.iter_mut().zip(four) {
+                        *to = v.to_le_bytes();
+                    }
+                };
+                for (turn, instance) in m.instances.clone().enumerate() {
+                    let before = turn * known.len();
+                    if by_instance || stride == 0 {
+                        let same = read(if by_instance { instance } else { 0 });
+                        (0..known.len()).for_each(|k| put(&mut vertices, before + k, same));
+                    } else if turn == 0 {
+                        for (k, v) in known.iter().enumerate() {
+                            put(&mut vertices, k, read(*v));
+                        }
+                    } else {
+                        for k in 0..known.len() {
+                            let at = k * each + n * 16;
+                            vertices.copy_within(at..at + 16, turn * whole + at);
+                        }
                     }
                 }
             }
@@ -882,6 +1131,9 @@ impl Run {
                 if i.pitch() != width as usize || size.0 != width || size.1 < height {
                     return Err("a depth of another size than the colours");
                 }
+                if i.four != picture.four || i.four && size.1 != height {
+                    return Err("a depth of other samples than the colours");
+                }
                 if let Kind::Depth { depth: 2, .. } = i.kind {
                     least = 1.0 / 65536.0;
                 }
@@ -892,24 +1144,15 @@ impl Run {
                 return Err("a picture upside down");
             }
             let cut = d.scissor.or(self.scissor).ok_or("no scissor")?;
-            let first = if d.by_number || order.is_some() {
-                0
-            } else {
-                known[0]
-            };
-            let from = known[0] - first;
+            let order = m.order.as_deref();
             let mut draw = Draw {
-                topology: d.topology,
+                topology: m.topology,
                 vertices: &vertices,
-                indices: match &order {
+                indices: match order {
                     Some(list) => Indices::U32(list),
-                    // `known` begins at 0 where the number counts.
-                    None if d.by_number => Indices::None {
-                        first: known.len() as u32 - count + from,
-                    },
-                    None => Indices::None { first: 0 },
+                    None => Indices::None { first: m.first },
                 },
-                count,
+                count: m.count(),
                 uniforms: &uniforms,
                 textures: &[],
                 viewport: (
@@ -921,48 +1164,57 @@ impl Run {
                 scissor: Some(both(area(&cut), area(&now.area))),
                 live,
             };
+            let into = [to.image, depth.map_or(0, |d| d.image)].map(|i| i as *const Image);
+            let kept = || {
+                d.kept(Kept {
+                    red_first: kind.is_some_and(|k| !k.blue_first),
+                    has: kind.map_or([true; 4], |k| k.has()),
+                    vertex: order_of(&d.plain.vertex),
+                    pixel: order_of(&d.plain.pixel),
+                })
+            };
             let left = match kind {
                 _ if !card::on() => Err(""),
                 _ if !self.counting.is_empty() => Err("its pixels are counted"),
-                Some(k) => self.leave(d, &draw, k.has(), goal(to, depth), &seen),
-                None => Err("no colours"),
+                _ if !d.finished_here() => {
+                    let has = kind.map_or([false; 4], |k| k.has());
+                    self.leave(d, &draw, has, goal(color, depth), &seen, None)
+                }
+                _ if d.refused.again() || card::gone() => Err(""),
+                _ => {
+                    // The program for corners looks at pictures, or is given
+                    // nothing: it is run here, and the card does the rest.
+                    let own = |s: &&(u32, [u8; 4], Seen)| d.plain.vertex.textures.contains(&s.0);
+                    let texels = seen.iter().filter(own).map(|s| s.2.texels(&into));
+                    let texels: Vec<_> = texels.collect();
+                    let textures = looked_at(seen.iter().filter(own), &texels);
+                    let given = Draw {
+                        textures: &textures,
+                        ..draw
+                    };
+                    let done = sefar_3d::finish(&kept(), &given)?;
+                    let has = kind.map_or([false; 4], |k| k.has());
+                    self.leave(d, &draw, has, goal(color, depth), &seen, Some(&done))
+                }
             };
             let Err(why) = left else { return Ok(()) };
 
             // Here, then. First everything is given back.
-            card::drawn_here(why);
-            let into = [to.image, depth.map_or(0, |d| d.image)].map(|i| i as *const Image);
             let texels: Vec<_> = seen.iter().map(|s| s.2.texels(&into)).collect();
-            let textures: Vec<(u32, Texture)> = (seen.iter().zip(&texels))
-                .map(|((b, _, s), (there, own))| {
-                    let t = Texture {
-                        width: s.width,
-                        height: s.height,
-                        pitch: s.image.pitch() as u32,
-                        texels: if own.is_empty() { there } else { own },
-                        look: s.look,
-                        levels: s.levels,
-                        cube: s.cube,
-                    };
-                    (*b, t)
-                })
-                .collect();
+            let textures = looked_at(seen.iter(), &texels);
             draw.textures = &textures;
             if kind.is_some_and(|k| !k.blue_first) {
                 // As the program's own colours.
                 draw.live.mix.swap(0, 2);
             }
-            let shapes = d.kept(Kept {
-                red_first: kind.is_some_and(|k| !k.blue_first),
-                has: kind.map_or([true; 4], |k| k.has()),
-                vertex: order_of(&d.plain.vertex),
-                pixel: order_of(&d.plain.pixel),
-            });
+            let shapes = kept();
             let mut nowhere = Vec::new();
-            let (pixels, pitch) = match kind {
-                Some(_) => (picture.texels_from(to.side, to.level), picture.pitch()),
-                None => {
-                    nowhere.resize((width * height) as usize, 0);
+            let mut sampled = picture.samples_from();
+            let (pixels, pitch) = match (kind, &mut sampled) {
+                (Some(_), Some(all)) => (&mut all[..], picture.pitch()),
+                (Some(_), None) => (picture.texels_from(to.side, to.level), picture.pitch()),
+                (None, _) => {
+                    nowhere.resize((width * height * samples) as usize, 0);
                     (&mut nowhere[..], width as usize)
                 }
             };
@@ -980,7 +1232,11 @@ impl Run {
                 depth: deep.as_deref_mut(),
                 stencil: marks.as_deref_mut(),
             };
-            let drawn = Reference.draw(&shapes, &draw, &mut target)?;
+            let drawn = match d.four {
+                Some(cover) => sefar_3d::four(&shapes, &draw, &mut target, cover),
+                None => Reference.draw(&shapes, &draw, &mut target),
+            }?;
+            card::drawn_here(why);
             for &(q, n) in &self.counting {
                 if let Some(a) = get::<Queries>(q).all.get(n as usize) {
                     a.0.fetch_add(drawn.pixels, Ordering::AcqRel);
@@ -990,7 +1246,8 @@ impl Run {
         }
     }
 
-    /// Leave a draw to the graphics card, if it can be told of it.
+    /// Leave a draw to the graphics card, if it can be told of it. `done`:
+    /// what the program for corners made of them already.
     fn leave(
         &self,
         d: &Drawing,
@@ -998,19 +1255,17 @@ impl Run {
         has: [bool; 4],
         into: Option<Goal>,
         seen: &[(u32, [u8; 4], Seen)],
+        done: Option<&Finished>,
     ) -> Result<(), &'static str> {
         let p = &d.plain;
         let into = into.ok_or("a part of a picture, or as another format")?;
-        if !p.vertex.textures.is_empty() {
-            return Err("textures for corners");
-        }
         let mut textures = Vec::with_capacity(p.pixel.textures.len());
         for b in &p.pixel.textures {
             let one = seen.iter().find(|s| s.0 == *b);
             let (_, order, s) = one.ok_or("a texture that is not given")?;
             // Never at once looked at and drawn into.
             let own = |i: &Image| core::ptr::eq(i, s.image);
-            if own(into.color.0) || into.depth.is_some_and(own) {
+            if into.color.is_some_and(|c| own(c.0)) || into.depth.is_some_and(own) {
                 return Err("a texture that is drawn into");
             }
             let stored = s
@@ -1021,6 +1276,9 @@ impl Run {
         let mut state = p.state;
         for (write, has) in state.write.iter_mut().zip(has) {
             *write &= has;
+        }
+        if into.color.is_none() {
+            state.blend = None;
         }
         let own: Vec<u32>;
         let order = match draw.indices {
@@ -1038,20 +1296,33 @@ impl Run {
             let all = p.buffers.iter().map(given);
             all.map(|u| u.map_or(Vec::new(), |u| words(u.1))).collect()
         });
-        card::draw(&card::Job {
+        let mut job = card::Job {
             into,
             programs: [&p.vertex_words, &p.pixel_words],
             links: &p.links,
             stride: p.stride,
             attributes: &p.attributes,
             state,
+            cover: d.four.unwrap_or_default(),
             draw,
             vertices: draw.vertices,
             order,
             textures: &textures,
             uniforms,
             refused: &d.refused,
-        })
+        };
+        let bytes: Vec<u8>;
+        if let Some(f) = done {
+            bytes = f.vertices.iter().flat_map(|v| v.to_le_bytes()).collect();
+            job.programs[0] = &f.program;
+            job.links = &f.links;
+            job.stride = f.stride;
+            job.attributes = &f.attributes;
+            job.vertices = &bytes;
+            job.order = Some(&f.order);
+            job.uniforms[1] = Vec::new();
+        }
+        card::draw(&job)
     }
 
     /// The bytes of the buffer bound at `set << 16 | binding`.
@@ -1152,6 +1423,9 @@ unsafe fn look(v: &View, s: &Sampler) -> Result<Seen, &'static str> {
         if v.odd {
             return Err("a view of this kind");
         }
+        if i.four {
+            return Err("looking at several samples");
+        }
         let (rgba, depth) = match i.kind {
             Kind::Color(c) if v.format != c.format => {
                 return Err("a picture looked at as another format");
@@ -1231,6 +1505,25 @@ fn fill<T>(all: &mut [T], pitch: usize, r: &Area, to: impl Fn(&mut T)) {
     }
 }
 
+/// As [`fill`], in each of the pictures its samples are.
+fn fill_each<T>(i: &Image, all: &mut [T], r: &Area, to: impl Fn(&mut T)) {
+    let one = match i.four {
+        true => i.pitch() * i.layout.height as usize,
+        false => all.len(),
+    };
+    for all in all.chunks_mut(one.max(1)) {
+        fill(all, i.pitch(), r, &to);
+    }
+}
+unsafe fn fill_colors(i: &Image, (side, level): (u32, u32), r: &Area, texel: u32) {
+    unsafe {
+        match i.samples_from() {
+            Some(mut all) => fill_each(i, &mut all, r, |t| *t = texel),
+            None => fill(i.texels_from(side, level), i.pitch(), r, |t| *t = texel),
+        }
+    }
+}
+
 unsafe fn clear_depth(
     i: &Image,
     (side, level): (u32, u32),
@@ -1242,12 +1535,12 @@ unsafe fn clear_depth(
         if aspects & IMAGE_ASPECT_DEPTH_BIT != 0
             && let Some(mut d) = i.depth_from(side, level)
         {
-            fill(&mut d, i.pitch(), r, |t| *t = v.depth);
+            fill_each(i, &mut d, r, |t| *t = v.depth);
         }
         if aspects & IMAGE_ASPECT_STENCIL_BIT != 0
             && let Some(mut s) = i.stencil_from(side, level)
         {
-            fill(&mut s, i.pitch(), r, |t| *t = v.stencil as u8);
+            fill_each(i, &mut s, r, |t| *t = v.stencil as u8);
         }
     }
 }
@@ -1268,15 +1561,16 @@ unsafe fn clear_all(
         if card::on()
             && !all.is_empty()
             && let Some(sub) = sub
-            && let Some(to) = view(sub.color).map(|v| get::<View>(*v))
-            && let into = goal(to, view(sub.depth).map(|v| get::<View>(*v)))
-            && let Some(into) = into
-            && let Some(kind) = into.color.0.color()
+            && let [color, depth] = [sub.color, sub.depth].map(|n| view(n).map(|v| get::<View>(*v)))
+            && let Some(into) = goal(color, depth)
         {
+            let kind = into.color.and_then(|c| c.0.color());
             let mut c = card::Clear::default();
             let mut known = true;
             for &(n, v, first, stencil) in all {
-                if Some(n) == sub.color {
+                if Some(n) == sub.color
+                    && let Some(kind) = kind
+                {
                     let [a, g, b, o] = kind.pack(v.color.float32).to_le_bytes();
                     let own = if kind.blue_first {
                         [b, g, a, o]
@@ -1306,20 +1600,44 @@ unsafe fn clear_all(
     }
 }
 /// What is drawn into, if it is laid out for the graphics card.
-unsafe fn goal<'a>(to: &View, depth: Option<&View>) -> Option<Goal<'a>> {
-    let i = unsafe { get::<Image>(to.image) };
-    if i.color()?.format != to.format || !i.has(to.side, to.level) {
-        return None;
-    }
+unsafe fn goal<'a>(color: Option<&View>, depth: Option<&View>) -> Option<Goal<'a>> {
+    let color = match color {
+        Some(to) => {
+            let i = unsafe { get::<Image>(to.image) };
+            if i.color()?.format != to.format || !i.has(to.side, to.level) {
+                return None;
+            }
+            Some((i, to.side, to.level))
+        }
+        None => None,
+    };
     let depth = match depth {
         Some(d) if d.side != 0 || d.level != 0 => return None,
         Some(d) => Some(unsafe { get::<Image>(d.image) }),
         None => None,
     };
-    Some(Goal {
-        color: (i, to.side, to.level),
-        depth,
-    })
+    (color.is_some() || depth.is_some()).then_some(Goal { color, depth })
+}
+
+/// Pictures as programs look at them, `texels` those of each.
+fn looked_at<'a>(
+    seen: impl Iterator<Item = &'a (u32, [u8; 4], Seen)>,
+    texels: &'a [(&'static [u32], Vec<u32>)],
+) -> Vec<(u32, Texture<'a>)> {
+    seen.zip(texels)
+        .map(|((b, _, s), (there, own))| {
+            let t = Texture {
+                width: s.width,
+                height: s.height,
+                pitch: s.image.pitch() as u32,
+                texels: if own.is_empty() { there } else { own },
+                look: s.look,
+                levels: s.levels,
+                cube: s.cube,
+            };
+            (*b, t)
+        })
+        .collect()
 }
 
 unsafe fn clear_view(
@@ -1339,8 +1657,7 @@ unsafe fn clear_view(
         match i.kind {
             Kind::Color(c) if first => {
                 let texel = c.pack(value.color.float32);
-                let all = i.texels_from(v.side, v.level);
-                fill(all, i.pitch(), &r, |t| *t = texel);
+                fill_colors(i, (v.side, v.level), &r, texel);
             }
             Kind::Color(_) => {}
             Kind::Depth { .. } => {
@@ -1353,9 +1670,71 @@ unsafe fn clear_view(
     }
 }
 
+impl Current {
+    /// The samples of one of its parts, where they are to become one.
+    unsafe fn put_together(&self, part: usize) -> Result<(), &'static str> {
+        unsafe {
+            let Some(sub) = get::<Pass>(self.pass).subpasses.get(part) else {
+                return Ok(());
+            };
+            let views = &get::<Frame>(self.frame).views;
+            let view = |n: Option<u32>| {
+                let h = views.get(n? as usize).filter(|h| **h != 0)?;
+                Some(get::<View>(*h))
+            };
+            let (Some(from), Some(to)) = (view(sub.color), view(sub.resolve)) else {
+                return Ok(());
+            };
+            let image = get::<Image>(to.image);
+            let r = inside(image, to.level, area(&self.area));
+            resolve(get(from.image), (image, to.side, to.level), r, (0, 0))
+        }
+    }
+}
+
+/// Four samples a pixel become one, in a part of a picture. `moved`: how far
+/// on they are in the other.
+unsafe fn resolve(
+    from: &Image,
+    (to, side, level): (&Image, u32, u32),
+    r: Area,
+    moved: (i32, i32),
+) -> Result<(), &'static str> {
+    unsafe {
+        let there = (r.0 + moved.0, r.1 + moved.1, r.2, r.3);
+        if !to.has(side, level) || inside(to, level, r) != r || inside(from, 0, there) != there {
+            return Err("samples outside their picture");
+        }
+        if !from.four || to.four || from.color().is_none() || from.color() != to.color() {
+            return Err("samples of another kind of picture");
+        }
+        if r.2 == 0 || r.3 == 0 || card::over((to, side, level), r, from, moved, PLAIN) {
+            return Ok(());
+        }
+        card::copies("samples put together");
+        let all = from.samples_from().ok_or("samples that are not there")?;
+        let (wide, one) = (from.pitch(), from.pitch() * from.layout.height as usize);
+        let (into, pitch) = (to.texels_from(side, level), to.pitch());
+        for y in 0..r.3 as usize {
+            let first = (there.1 as usize + y) * wide + there.0 as usize;
+            let line = (r.1 as usize + y) * pitch + r.0 as usize;
+            for (x, t) in into[line..][..r.2 as usize].iter_mut().enumerate() {
+                let own = [0, 1, 2, 3].map(|n| all[n * one + first + x].to_le_bytes());
+                let sum = |k: usize| own.iter().map(|v| u32::from(v[k])).sum::<u32>();
+                // To the nearest, as cards do.
+                *t = u32::from_le_bytes([0, 1, 2, 3].map(|k| ((sum(k) + 2) / 4) as u8));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Between a buffer and a picture.
 unsafe fn copy(b: &Buffer, i: &Image, p: &BufferImageCopy, up: bool) -> Result<(), &'static str> {
     unsafe {
+        if i.four {
+            return Err("a copy of several samples");
+        }
         let s = &p.image_subresource;
         let (w, h) = (
             p.image_extent.width as usize,
@@ -1476,6 +1855,9 @@ fn bytes_of_mut(all: &mut [u32]) -> &mut [u8] {
 
 unsafe fn copy_image(from: &Image, to: &Image, p: &ImageCopy) -> Result<(), &'static str> {
     unsafe {
+        if from.four || to.four {
+            return Err("a copy of several samples");
+        }
         let (w, h) = (p.extent.width, p.extent.height);
         let (a, b) = (&p.src_subresource, &p.dst_subresource);
         let (ax, ay) = (p.src_offset.x, p.src_offset.y);
@@ -1546,12 +1928,45 @@ unsafe fn copy_image(from: &Image, to: &Image, p: &ImageCopy) -> Result<(), &'st
     }
 }
 
+/// The same by the graphics card, where neither size nor direction changes.
+unsafe fn put_over(from: &Image, to: &Image, p: &ImageBlit) -> bool {
+    let (a, b) = (&p.src_subresource, &p.dst_subresource);
+    let whole = |s: &ImageSubresourceLayers| s.layer_count == 1 && s.base_array_layer == 0;
+    let (Some(c), Some(d)) = (from.color(), to.color()) else {
+        return false;
+    };
+    let size = |o: &[Offset3D; 2]| (o[1].x - o[0].x, o[1].y - o[0].y);
+    let (w, h) = size(&p.src_offsets);
+    if from.four || to.four || !whole(a) || !whole(b) || a.mip_level != 0 {
+        return false;
+    }
+    if size(&p.dst_offsets) != (w, h) || w <= 0 || h <= 0 || (c.bytes, d.bytes) != (4, 4) {
+        return false;
+    }
+    let (s, t) = (p.src_offsets[0], p.dst_offsets[0]);
+    let (own, there) = (
+        (s.x, s.y, w as u32, h as u32),
+        (t.x, t.y, w as u32, h as u32),
+    );
+    if !to.has(0, b.mip_level)
+        || inside(from, 0, own) != own
+        || inside(to, b.mip_level, there) != there
+    {
+        return false;
+    }
+    let moved = (s.x - t.x, s.y - t.y);
+    card::over((to, 0, b.mip_level), there, from, moved, PLAIN)
+}
+
 /// A copy at another size, or the other way round.
 unsafe fn blit(from: &Image, to: &Image, p: &ImageBlit, linear: bool) -> Result<(), &'static str> {
     unsafe {
         let (a, b) = (&p.src_subresource, &p.dst_subresource);
         let c = from.color().ok_or("a depth at another size")?;
         let d = to.color().ok_or("a depth at another size")?;
+        if from.four || to.four {
+            return Err("a copy of several samples");
+        }
         for n in 0..a.layer_count.min(b.layer_count) {
             let one = (a.base_array_layer + n, a.mip_level);
             let two = (b.base_array_layer + n, b.mip_level);
@@ -1611,5 +2026,88 @@ unsafe fn blit(from: &Image, to: &Image, p: &ImageBlit, linear: bool) -> Result<
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All that a mesh draws, corner after corner: which instance, which
+    /// vertex.
+    fn corners(m: &Mesh) -> Vec<(u32, u32)> {
+        let named = |n: u32| {
+            let n = n as usize;
+            let turn = (n / m.known.len()) as u32;
+            (m.instances.start + turn, m.known[n % m.known.len()])
+        };
+        let list: Vec<u32> = match &m.order {
+            Some(list) => list.clone(),
+            None => (m.first..m.first + m.count()).collect(),
+        };
+        let (_, places) = m.topology.alone(list.len());
+        places.iter().map(|n| named(list[*n as usize])).collect()
+    }
+
+    #[test]
+    fn parts_of_a_mesh_are_all_of_it_in_its_order() {
+        let mut next = 3u32;
+        let mut any = |n: u32| {
+            next = next.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (next >> 8) % n
+        };
+        let all = [
+            Topology::Points,
+            Topology::Lines,
+            Topology::LineStrip,
+            Topology::Triangles,
+            Topology::Strip,
+            Topology::Fan,
+        ];
+        let mut several = 0;
+        for round in 0..600 {
+            let topology = all[round % 6];
+            let count = 1 + any(80);
+            let instances = 1 + any(6);
+            let named = any(2) == 0;
+            let list: Vec<u32> = (0..count).map(|_| 100 + any(50)).collect();
+            let (known, order) = match named {
+                true => {
+                    let (known, order) = numbers(&list);
+                    let back: Vec<u32> = order.iter().map(|n| known[*n as usize]).collect();
+                    assert_eq!(back, list);
+                    (known, Some(order))
+                }
+                false => ((7..7 + count).collect(), None),
+            };
+            let mesh = |instances| Mesh {
+                topology,
+                known: known.clone(),
+                first: 0,
+                order: order.clone(),
+                instances,
+            };
+            let turns = 2..2 + instances;
+            let want: Vec<_> = (turns.clone())
+                .flat_map(|i| corners(&mesh(i..i + 1)))
+                .collect();
+            let (each, most) = (4 * any(4) as usize, 60 + any(600) as usize);
+            let (mut got, mut parts) = (Vec::new(), 0);
+            mesh(turns)
+                .split(each, most, |m| {
+                    let words = m.known.len() * each * m.instances.len();
+                    assert!(words + m.order.as_ref().map_or(0, Vec::len) <= most);
+                    got.extend(corners(m));
+                    parts += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(got, want, "{topology:?} {count} x {instances}, {most}");
+            several += u32::from(parts > 1);
+        }
+        assert!(several > 200, "{several}");
+        // Numbers far from each other.
+        let list = [9_000_000, 4, 9_000_000, 77];
+        assert_eq!(numbers(&list), (vec![4, 77, 9_000_000], vec![2, 0, 2, 1]));
     }
 }

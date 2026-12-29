@@ -82,6 +82,9 @@ pub struct Stored {
     pub at: usize,
     pub levels: u32,
     pub cube: bool,
+    /// Colors that lie in tiles, as depths do: one sample of a picture that
+    /// has four ([`tiles::four_depths`](super::tiles)).
+    pub tiled: bool,
 }
 
 impl Stored {
@@ -93,6 +96,7 @@ impl Stored {
             at,
             levels: t.levels,
             cube: t.cube,
+            tiled: false,
         }
     }
     /// Where its levels and sides are.
@@ -154,6 +158,7 @@ impl Stored {
             at: page as usize * PAGE,
             levels: more & 15,
             cube: more >> 4 & 1 != 0,
+            tiled: false,
         };
         t.layout()
             .fits()

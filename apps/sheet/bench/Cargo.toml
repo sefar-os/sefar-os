@@ -1,0 +1,15 @@
+[package]
+name = "sheet-bench"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+sheet-core = { path = "../core" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+
+[workspace]

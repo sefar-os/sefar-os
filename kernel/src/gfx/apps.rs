@@ -39,6 +39,22 @@ const PATIENCE: [u64; 2] = [500, 100];
 const NEVER: u64 = u64::MAX;
 /// Microseconds the card's engines have worked, as the driver says.
 static WORKED: AtomicU64 = AtomicU64::new(NEVER);
+// Diagnostic attribution only. Never grant permissions based on the name.
+static BROWSER_DONE: AtomicU64 = AtomicU64::new(0);
+static BROWSER_MISSED: AtomicU64 = AtomicU64::new(0);
+
+fn counted_run(p: &Process, words: u64) -> KResult<u64> {
+    let result = run(p, words);
+    if p.cmd.lock().0 == "/bin/sefar-browser" {
+        let counter = if result.is_ok() {
+            &BROWSER_DONE
+        } else {
+            &BROWSER_MISSED
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+    result
+}
 static DONE: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
@@ -63,7 +79,7 @@ pub(super) fn call(p: &Process, cmd: u64, a: u64, b: u64) -> KResult<u64> {
             drop(s);
             match cmd {
                 abi::OPEN => open(p, a, b),
-                abi::RUN if b == 0 => run(p, a),
+                abi::RUN if b == 0 => counted_run(p, a),
                 abi::CLOSE if (a, b) == (0, 0) => {
                     leave(p.pid);
                     Ok(0)
@@ -229,6 +245,11 @@ pub fn report() -> String {
         TABLE.lock().count(),
         DONE.load(Ordering::Relaxed),
         REFUSED.load(Ordering::Relaxed)
+    ));
+    s.push_str(&format!(
+        "browser 3D orders done {} missed {} (driver replies)\n",
+        BROWSER_DONE.load(Ordering::Relaxed),
+        BROWSER_MISSED.load(Ordering::Relaxed)
     ));
     s
 }

@@ -226,6 +226,49 @@ fn test_copy() -> Result<(), &'static str> {
     result
 }
 
+fn snapshot() {
+    print!("Sefar trial {} ms\n", os::uptime_ms());
+    if let Some(b) = os::battery() {
+        print!(
+            "battery {}% AC {:?} charging {}\n",
+            b.percent, b.ac, b.charging
+        );
+    }
+    if let Some((_, v, d)) = os::first_display() {
+        print!("PCI {:04x}:{:04x}\n", v, d);
+    }
+    for path in [
+        "/proc/sefar-display",
+        "/proc/sefar-gpu",
+        "/proc/sefar-mem",
+        "/proc/sefar-sched",
+    ] {
+        if let Some(text) = os::users::read_file(path) {
+            for line in text.lines() {
+                if path == "/proc/sefar-gpu"
+                    || [
+                        "GPU service:",
+                        "GPU done:",
+                        "GPU page",
+                        "cursor ",
+                        "physical used",
+                        "decode cache:",
+                        "cpu ticks:",
+                        "solo shortcuts:",
+                        "timer interrupts",
+                    ]
+                    .iter()
+                    .any(|s| line.starts_with(s))
+                {
+                    print!("{}\n", line);
+                }
+            }
+        } else {
+            print!("{} unavailable\n", path);
+        }
+    }
+}
+
 fn main(args: &[&str]) -> i32 {
     match args.get(1..) {
         Some(["test"]) => match test_copy() {
@@ -238,6 +281,10 @@ fn main(args: &[&str]) -> i32 {
                 1
             }
         },
+        Some(["sample"]) => {
+            snapshot();
+            0
+        }
         Some(["accel"]) => {
             inspect_acceleration();
             0
@@ -266,7 +313,7 @@ fn main(args: &[&str]) -> i32 {
             0
         }
         _ => {
-            eprintln!("usage: display [accel | test | mode W H]");
+            eprintln!("usage: display [sample | accel | test | mode W H]");
             2
         }
     }

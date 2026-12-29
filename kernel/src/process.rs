@@ -93,9 +93,10 @@ pub struct Sandbox {
     /// (still never writable and executable at once). Given to a worker by
     /// the program that starts it, and never inherited.
     pub jit: bool,
-    /// A worker that may ask the graphics card for drawings, and reach
-    /// nothing else: what draws for web pages. Given and lost as `jit`, and
-    /// never together with it.
+    /// Of the programs with `read_roots`, one that may ask the graphics card
+    /// for drawings: the worker that draws for web pages and reaches nothing
+    /// else, and an installed app. Given and lost as `jit`, and never
+    /// together with it.
     pub card: bool,
 }
 
@@ -235,7 +236,9 @@ impl Sandbox {
             });
         // Outside its folders, an agent may still write where the person
         // gave it a permit that has not run out (step 10).
-        if inside || crate::consent::write_permitted(self.uid, &comps) {
+        if inside
+            || (self.read_roots.is_none() && crate::consent::write_permitted(self.uid, &comps))
+        {
             Ok(())
         } else {
             Err(Errno::Acces)
@@ -790,12 +793,18 @@ fn map_user(space: &mut AddressSpace, base: u64, pages: u64, fl: u64) -> Result<
     Ok(())
 }
 
-/// The page of `f` at `at` (shorter at the end of the file), leaving its
-/// position as it was.
-fn read_page(f: &FileRef, at: u64) -> KResult<Vec<u8>> {
+/// Most pages of a file read at once while mapping it.
+const PART_PAGES: u64 = 64;
+
+/// `len` bytes of `f` at `at` (fewer at the end of the file), leaving its
+/// position as it was. Without memory for them it fails: `len` may come
+/// from a program, which must not be able to stop the kernel with it.
+fn read_part(f: &FileRef, at: u64, len: usize) -> KResult<Vec<u8>> {
+    let mut d = Vec::new();
+    d.try_reserve_exact(len).map_err(|_| Errno::NoMem)?;
+    d.resize(len, 0);
     let saved = f.seek(0, 1)?;
     f.seek(at as i64, 0)?;
-    let mut d = alloc::vec![0u8; PAGE_SIZE as usize];
     let mut n = 0;
     let r = loop {
         match f.read(&mut d[n..]) {
@@ -1162,6 +1171,17 @@ pub fn spawn_child(
     if args.len() > MAX_ARGS || args.iter().map(|a| a.len() + 1).sum::<usize>() > MAX_ARG_BYTES {
         return Err(Errno::Inval);
     }
+    if let Some(program) = crate::fs::demand_image(path)? {
+        return spawn_backed(
+            ppid,
+            path,
+            program.bytes(),
+            args,
+            fds,
+            sandbox,
+            Some(program.clone()),
+        );
+    }
     if let Some(data) = crate::fs::resident_image(path) {
         return spawn_image(ppid, path, data, args, fds, sandbox);
     }
@@ -1178,6 +1198,18 @@ pub fn spawn_image(
     args: &[&str],
     fds: Vec<Option<FileRef>>,
     sandbox: Sandbox,
+) -> KResult<Arc<Process>> {
+    spawn_backed(ppid, path, data, args, fds, sandbox, None)
+}
+
+fn spawn_backed(
+    ppid: Pid,
+    path: &str,
+    data: &[u8],
+    args: &[&str],
+    fds: Vec<Option<FileRef>>,
+    sandbox: Sandbox,
+    program: Option<Arc<crate::fs::demand::Image>>,
 ) -> KResult<Arc<Process>> {
     if args.len() > MAX_ARGS || args.iter().map(|a| a.len() + 1).sum::<usize>() > MAX_ARG_BYTES {
         return Err(Errno::Inval);
@@ -1201,7 +1233,7 @@ pub fn spawn_image(
     if tty {
         env.push("TERM=xterm-256color");
     }
-    let l = build_image(data, path, args, &env)?;
+    let l = build_image(data, path, args, &env, program)?;
     let name: String = path.rsplit('/').next().unwrap_or(path).into();
     let p = start(name, l.space, l.entry, l.rsp, fds, sandbox, ppid, l.abi);
     // Added to, not replaced: the program may already be mapping files.
@@ -1227,9 +1259,10 @@ fn load_segments(
     space: &mut AddressSpace,
     image: &elf::Image,
     data: &[u8],
-    resident: Option<&'static [u8]>,
+    resident: Option<&[u8]>,
 ) -> KResult<()> {
     let mut shared = 0;
+    let mut deferred = 0u64;
     for seg in &image.segments {
         let start = align_down(seg.vaddr, PAGE_SIZE);
         let pages = (seg.vaddr + seg.memsz).div_ceil(PAGE_SIZE) - start / PAGE_SIZE;
@@ -1239,6 +1272,46 @@ fn load_segments(
         }
         if !seg.executable {
             fl |= flags::NO_EXECUTE;
+        }
+        // A deferred executable pins its backing across fork and exec.
+        // Full read-only pages share immutable frames on first fault.
+        // Private writable pages are copied on touch, never shared writable.
+        if let Some(program) = space.program.clone()
+            && core::ptr::eq(program.bytes(), data)
+            && (seg.writable || program.paged())
+        {
+            let end = seg.vaddr + seg.file_len as u64;
+            for i in 0..pages {
+                let va = start + i * PAGE_SIZE;
+                let lo = va.max(seg.vaddr);
+                let hi = (va + PAGE_SIZE).min(end);
+                if lo >= hi {
+                    map_lazy(space, va, 1, fl).map_err(map_err)?;
+                } else {
+                    let off = seg.file_off + (lo - seg.vaddr) as usize;
+                    if hi - lo == PAGE_SIZE && (off as u64).is_multiple_of(PAGE_SIZE) {
+                        let view = if seg.writable {
+                            0
+                        } else {
+                            flags::NOT_OWNED | flags::READ_ONLY_VIEW
+                        };
+                        space
+                            .promise_image(va, off as u64, fl | flags::USER | view)
+                            .map_err(map_err)?;
+                    } else {
+                        map_user(space, va, 1, fl).map_err(map_err)?;
+                        let mut buf = [0u8; 4096];
+                        let n = (hi - lo) as usize;
+                        if program.read_at(off, &mut buf[..n])? != n {
+                            return Err(Errno::NoExec);
+                        }
+                        write_user(space, lo, &buf[..n]);
+                        continue;
+                    }
+                }
+                deferred += 1;
+            }
+            continue;
         }
         // Only full, aligned, immutable file pages may alias the initrd.
         // Fresh private pages preserve ELF zero padding at both boundaries.
@@ -1281,6 +1354,12 @@ fn load_segments(
             &data[seg.file_off..seg.file_off + seg.file_len],
         );
     }
+    if deferred != 0 {
+        crate::kprintln!(
+            "[elf] image pages deferred {} KiB",
+            deferred * PAGE_SIZE / 1024
+        );
+    }
     if shared != 0 {
         crate::kprintln!(
             "[elf] shared {} KiB of immutable boot image",
@@ -1290,8 +1369,14 @@ fn load_segments(
     Ok(())
 }
 
-fn build_image(data: &[u8], path: &str, args: &[&str], env: &[&str]) -> KResult<Loaded> {
-    let mut image = elf::parse(data)?;
+fn build_image(
+    data: &[u8],
+    path: &str,
+    args: &[&str],
+    env: &[&str],
+    program: Option<Arc<crate::fs::demand::Image>>,
+) -> KResult<Loaded> {
+    let mut image = elf::parse_prefix(data, program.as_ref().map_or(data.len(), |p| p.len()))?;
     if cfg!(feature = "native-only") && image.linux {
         return Err(Errno::NoExec);
     }
@@ -1302,7 +1387,13 @@ fn build_image(data: &[u8], path: &str, args: &[&str], env: &[&str]) -> KResult<
     };
     image.relocate(bias)?;
     let mut space = AddressSpace::new_user().map_err(map_err)?;
-    let resident = if !image.linux && image.interp.is_none() {
+    space.program = program;
+    let resident = if let Some(owned) = &space.program {
+        if !core::ptr::eq(owned.bytes(), data) {
+            return Err(Errno::NoExec);
+        }
+        Some(data)
+    } else if !image.linux && image.interp.is_none() {
         crate::fs::resident_image(path)
     } else {
         None
@@ -1444,14 +1535,21 @@ pub fn exec(p: &Arc<Process>, path: &str, args: &[&str], env: &[&str]) -> KResul
     if !p.single_threaded() {
         return Err(Errno::Busy);
     }
-    let data = crate::fs::read_file(path)?;
+    let program = crate::fs::demand_image(path)?;
+    let storage;
+    let data = if let Some(image) = &program {
+        image.bytes()
+    } else {
+        storage = crate::fs::read_file(path)?;
+        &storage
+    };
     let Loaded {
         space,
         entry,
         rsp,
         abi,
         named,
-    } = build_image(&data, path, args, env)?;
+    } = build_image(data, path, args, env, program.clone())?;
     // From here on the old program is gone.
     let pml4 = space.pml4_phys();
     let old = core::mem::replace(&mut *p.space.lock(), space);
@@ -2011,14 +2109,15 @@ impl Process {
         });
         let short = match src {
             Some(_) if cached.is_some() => too_large(pages),
-            Some(_) => pmm::stats().free_pages < pages + KERNEL_RESERVE_PAGES,
+            // Held twice for a moment: as read, and in the program's pages.
+            Some(_) => pmm::stats().free_pages < pages.saturating_mul(2) + KERNEL_RESERVE_PAGES,
             None => too_large(pages),
         };
         if pte.is_some() && short {
             return Err(Errno::NoMem);
         }
-        // Read the file part first, so a failure changes nothing (not
-        // needed when the cache has every page of it).
+        // A file outside the cache is read first, so a failure changes
+        // nothing.
         if let Some((_, off)) = src {
             off.checked_add(len).ok_or(Errno::Inval)?;
         }
@@ -2027,36 +2126,10 @@ impl Process {
             let from = usize::try_from(off).ok()?.min(bytes.len());
             Some(&bytes[from..bytes.len().min(from.saturating_add(len as usize))])
         });
-        let all_cached = boot.is_some()
-            || match (cached, src) {
-                (Some((dev, ino, _, size)), Some((_, off))) => (0..pages)
-                    .map(|i| off / PAGE_SIZE + i)
-                    .take_while(|pg| pg * PAGE_SIZE < size)
-                    .all(|pg| crate::memory::pagecache::has(dev, ino, pg)),
-                _ => false,
-            };
         let data = match src {
-            Some(_) if all_cached => Vec::new(),
-            Some((f, off)) => {
-                let saved = f.seek(0, 1)?;
-                f.seek(off as i64, 0)?;
-                let mut d = alloc::vec![0u8; len as usize];
-                let mut n = 0;
-                let r = loop {
-                    match f.read(&mut d[n..]) {
-                        Ok(0) => break Ok(()),
-                        Ok(k) => n += k,
-                        Err(e) => break Err(e),
-                    }
-                    if n == d.len() {
-                        break Ok(());
-                    }
-                };
-                f.seek(saved as i64, 0)?;
-                r?;
-                d.truncate(n);
-                d
-            }
+            // `map_cached` reads what is missing, a part at a time.
+            Some(_) if cached.is_some() || boot.is_some() => Vec::new(),
+            Some((f, off)) => read_part(f, off, len as usize)?,
             None => Vec::new(),
         };
         let start = if fixed {
@@ -2072,15 +2145,10 @@ impl Process {
             return Ok(start);
         };
         if let (Some((dev, ino, stamp, size)), Some((f, off))) = (cached, src) {
-            let r = self.map_cached(
-                start,
-                pages,
-                fl,
-                (dev, ino, stamp, size),
-                f,
-                off,
-                boot.unwrap_or(&data),
-            );
+            let r = self.map_cached(start, pages, fl, (dev, ino, stamp, size), f, off, boot);
+            if r.is_err() {
+                self.munmap(start, len)?; // the pages mapped before it
+            }
             crate::perf::MMAP_FILE_BYTES.note(r.as_ref().copied().unwrap_or(0));
             crate::perf::MMAP_FILE_US.note(crate::time::now_us().saturating_sub(t0));
             let copied = r?;
@@ -2113,10 +2181,11 @@ impl Process {
     }
 
     /// Map `pages` pages of a cached file from `start`, file offset `off`:
-    /// each page is the cache's frame (read from `data`, the file part read
-    /// by the caller, when missing; or alone when the cache lost it since),
-    /// shared read-only, copy-on-write if `fl` is writable. Pages past the
-    /// end of the file read as zeros.
+    /// each page is the cache's frame (copied from `boot`, the file part of
+    /// a boot image, or read from the file when missing), shared read-only,
+    /// copy-on-write if `fl` is writable. Pages past the end of the file
+    /// read as zeros. Refused, leaving what it mapped to the caller, when
+    /// only the kernel's reserve of memory is left.
     #[allow(clippy::too_many_arguments)]
     fn map_cached(
         &self,
@@ -2126,10 +2195,13 @@ impl Process {
         (dev, ino, stamp, size): (u64, u64, u64, u64),
         f: &FileRef,
         off: u64,
-        data: &[u8],
+        boot: Option<&[u8]>,
     ) -> KResult<u64> {
         use crate::memory::pagecache;
         let mut copied = 0;
+        // The part of the file read last, and the page it starts at.
+        let mut part = Vec::new();
+        let mut part_at = pages;
         let leaf = if fl & flags::WRITABLE != 0 {
             (fl & !flags::WRITABLE) | flags::COW | flags::USER
         } else {
@@ -2149,14 +2221,17 @@ impl Process {
             let frame = match pagecache::get(dev, ino, pg) {
                 Some(fr) => fr,
                 None => {
-                    let at = (i * PAGE_SIZE) as usize;
-                    let storage;
-                    let page = if at < data.len() {
-                        &data[at..data.len().min(at + PAGE_SIZE as usize)]
-                    } else {
-                        storage = read_page(f, pg * PAGE_SIZE)?;
-                        &storage
-                    };
+                    if pmm::stats().free_pages < KERNEL_RESERVE_PAGES + PART_PAGES {
+                        return Err(Errno::NoMem);
+                    }
+                    if boot.is_none() && !(part_at..part_at + PART_PAGES).contains(&i) {
+                        let n = PART_PAGES.min(pages - i) * PAGE_SIZE;
+                        part = read_part(f, pg * PAGE_SIZE, n as usize)?;
+                        part_at = i;
+                    }
+                    let (from, first) = boot.map_or((&part[..], part_at), |b| (b, 0));
+                    let at = (((i - first) * PAGE_SIZE) as usize).min(from.len());
+                    let page = &from[at..from.len().min(at + PAGE_SIZE as usize)];
                     let fresh = pagecache::frame_with(page).ok_or(Errno::NoMem)?;
                     copied += page.len() as u64;
                     pagecache::insert(dev, ino, pg, stamp, fresh)
@@ -2196,10 +2271,14 @@ impl Process {
         // The native C ABI must not turn them into executable mappings.
         if prot & 6 != 0
             && space.used(addr, end).any(|va| {
-                space.translate(va).is_some_and(|(_, fl)| {
-                    fl & flags::READ_ONLY_VIEW != 0
-                        || (!self.is_linux() && prot & 4 != 0 && fl & flags::NOT_OWNED != 0)
-                })
+                space
+                    .translate(va)
+                    .map(|(_, fl)| fl)
+                    .or_else(|| space.lazy_flags(va))
+                    .is_some_and(|fl| {
+                        fl & flags::READ_ONLY_VIEW != 0
+                            || (!self.is_linux() && prot & 4 != 0 && fl & flags::NOT_OWNED != 0)
+                    })
             })
         {
             return Err(Errno::Acces);
@@ -2309,9 +2388,8 @@ impl Process {
         let new = self.reserve(new_len)?;
         let mut space = self.space.lock();
         for off in space.used(old, old + old_len).map(|va| va - old) {
-            if let Some(fl) = space.lazy_flags(old + off) {
-                space.unmap_4k(old + off);
-                space.map_lazy(new + off, fl).map_err(map_err)?;
+            if space.lazy_flags(old + off).is_some() {
+                space.move_promise(old + off, new + off).map_err(map_err)?;
             } else if let Some((_, fl)) = space.translate(old + off)
                 && let Some(frame) = space.unmap_4k(old + off)
             {
@@ -2395,7 +2473,7 @@ impl Process {
             if n == 0 {
                 break;
             }
-            if data.len() + n > MAX {
+            if data.len() + n > MAX || data.try_reserve(n).is_err() {
                 return Err(Errno::NoMem);
             }
             data.extend_from_slice(&buf[..n]);

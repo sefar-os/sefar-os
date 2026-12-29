@@ -123,6 +123,12 @@ fn u64_at(d: &[u8], o: usize) -> u64 {
 }
 
 pub fn parse(d: &[u8]) -> KResult<Image> {
+    parse_prefix(d, d.len())
+}
+
+/// Headers and interpreter notes must fit in the validated first member.
+/// PT_LOAD ranges are bounded by the size of the entire indexed file.
+pub(crate) fn parse_prefix(d: &[u8], file_len: usize) -> KResult<Image> {
     let bad = Errno::NoExec;
     if d.len() < 64 || &d[0..4] != b"\x7fELF" {
         return Err(bad);
@@ -192,7 +198,7 @@ pub fn parse(d: &[u8]) -> KResult<Image> {
         }
         // Fixed addresses are checked here; relocatable ones by `relocate`.
         let range_ok = ty == ET_DYN || (vaddr >= MIN_VADDR && end <= MAX_VADDR);
-        if filesz > memsz || file_end > d.len() as u64 || !range_ok || end > MAX_VADDR {
+        if filesz > memsz || file_end > file_len as u64 || !range_ok || end > MAX_VADDR {
             return Err(bad);
         }
         if fl & PF_W != 0 && fl & PF_X != 0 {
@@ -222,7 +228,7 @@ pub fn parse(d: &[u8]) -> KResult<Image> {
     // PT_NOTE may follow the last LOAD. Allow large static native binaries
     // while retaining the previous bound on expansion beyond the file size.
     if total > MAX_IMAGE
-        && (!sefar || interp.is_some() || total.saturating_sub(d.len() as u64) > MAX_IMAGE)
+        && (!sefar || interp.is_some() || total.saturating_sub(file_len as u64) > MAX_IMAGE)
     {
         return Err(Errno::NoMem);
     }

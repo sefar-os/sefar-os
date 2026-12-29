@@ -230,6 +230,7 @@ pub fn notify(path: &str, value: u64) {
     let has = |all: &Mutex<Vec<String>>| all.lock().iter().any(|b| b == path);
     if has(&BATTERIES) || has(&LIDS) {
         DIRTY.store(true, Ordering::SeqCst);
+        signal_work();
     }
 }
 
@@ -308,9 +309,33 @@ pub fn handle_gpes() {
     }
 }
 
-/// Read the battery and the lid again if one said it changed, or every `every` calls.
-pub fn poll_battery(tick: u64, every: u64) {
-    if !DIRTY.swap(false, Ordering::SeqCst) && !tick.is_multiple_of(every) {
+static POWER_EVENTS: crate::sched::WaitQueue = crate::sched::WaitQueue::new();
+static PENDING: AtomicBool = AtomicBool::new(false);
+pub static PASSES: AtomicU64 = AtomicU64::new(0);
+pub static EVENTS: AtomicU64 = AtomicU64::new(0);
+
+pub fn signal_work() {
+    if !PENDING.swap(true, Ordering::AcqRel) {
+        EVENTS.fetch_add(1, Ordering::Relaxed);
+        POWER_EVENTS.wake_all();
+    }
+}
+
+pub fn wait_for_work(next: u64) {
+    // The pending bit also covers events arriving before registration.
+    // Only atomics in the predicate, which runs under the scheduler lock.
+    let now = crate::time::uptime_us();
+    if now < next {
+        POWER_EVENTS.wait_until(next.min(now.saturating_add(500_000)), || {
+            PENDING.load(Ordering::Acquire)
+        });
+    }
+    PENDING.swap(false, Ordering::AcqRel);
+    PASSES.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn poll_battery(due: bool) {
+    if !DIRTY.swap(false, Ordering::SeqCst) && !due {
         return;
     }
     if BATTERIES.lock().is_empty() && LIDS.lock().is_empty() {

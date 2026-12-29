@@ -4,7 +4,7 @@ Copyright (c) 2026 NET SERVICE OGX. Created by MIMMI MOHAMMED ELDJILALI.
 
 | Part | License |
 |---|---|
-| The system: `kernel`, `boot`, `userspace`, `crates`, `scripts` and everything not named below | [MPL-2.0](LICENSE) |
+| The system: `kernel`, `boot`, `userspace`, `crates`, `apps`, `scripts` and everything not named below | [MPL-2.0](LICENSE) |
 | What the SDK carries, so that apps and drivers can be built under any license: `userspace/sdk`, `userspace/gui`, `userspace/libsefar`, `crates/sefar-gpu`, `crates/sefar-3d`, `crates/manifest`, the `ssdk` tool (`tools/ssdk`), and the examples (`examples`, `userspace/calculator`) | [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option |
 | Our own files in `ports`, which are built into other projects | MIT or Apache-2.0, at your option, unless the file or [ports/LICENSE](ports/LICENSE) says otherwise |
 | Third-party parts | their own licenses: [THIRD_PARTY.md](THIRD_PARTY.md) |

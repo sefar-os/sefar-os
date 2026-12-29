@@ -1,0 +1,139 @@
+--- a/src/header/stdio/printf.rs
++++ b/src/header/stdio/printf.rs
+@@ -4,7 +4,7 @@
+     string::{String, ToString},
+     vec::Vec,
+ };
+-use core::{cmp, ffi::VaList, fmt, num::FpCategory, ops::Range, slice};
++use core::{ffi::VaList, fmt, num::FpCategory, ops::Range, slice};
+ 
+ use crate::{
+     c_str::{self, CStr, NulStr},
+@@ -465,7 +465,15 @@
+     // no radix character shall appear."
+     //
+     // This case is covered here.
+-    let mut string = format!("{:.p$}", float, p = precision);
++    fix_radix(
++        format!("{:.p$}", float, p = precision),
++        precision,
++        trim,
++        alternate,
++    )
++}
++
++fn fix_radix(mut string: String, precision: usize, trim: bool, alternate: bool) -> String {
+     //
+     // Additionally, it says "For a, A, e, E, f, F, g, and G conversion specifiers,
+     // the result shall always contain a radix character, even if no digits follow
+@@ -487,17 +495,14 @@
+     string
+ }
+ 
+-fn float_exp(mut float: c_double) -> (c_double, isize) {
+-    let mut exp: isize = 0;
+-    while float.abs() >= 10.0 {
+-        float /= 10.0;
+-        exp += 1;
+-    }
+-    while f64::EPSILON < float.abs() && float.abs() < 1.0 {
+-        float *= 10.0;
+-        exp -= 1;
+-    }
+-    (float, exp)
++/// The digits of `float` in the form d.ddd, rounded once from its exact value
++/// to `precision` digits after the point, and the power of ten to go with them.
++fn float_exp(float: c_double, precision: usize) -> (String, isize) {
++    let mut string = format!("{:.p$e}", float, p = precision);
++    let at = string.rfind('e').unwrap_or(string.len());
++    let exp = string.get(at + 1..).and_then(|e| e.parse().ok());
++    string.truncate(at);
++    (string, exp.unwrap_or(0))
+ }
+ 
+ #[expect(clippy::too_many_arguments)]
+@@ -507,20 +512,20 @@
+     trim: bool,
+     alternate: bool,
+     precision: usize,
+-    float: c_double,
++    digits: String,
+     exp: isize,
+     left: bool,
+     pad_space: usize,
+     pad_zero: usize,
+ ) -> io::Result<()> {
+-    let mut exp2 = exp;
++    let mut exp2 = exp.unsigned_abs();
+     let mut exp_len = 1;
+     while exp2 >= 10 {
+         exp2 /= 10;
+         exp_len += 1;
+     }
+ 
+-    let string = float_string(float, precision, trim, alternate);
++    let string = fix_radix(digits, precision, trim, alternate);
+     let len = string.len() + 2 + 2.max(exp_len);
+ 
+     pad(w, !left, b' ', len..pad_space)?;
+@@ -996,11 +1001,11 @@
+                     _ => panic!("this should not be possible"),
+                 };
+                 if float.is_finite() {
+-                    let (float, exp) = float_exp(float);
+                     let precision = precision.unwrap_or(6);
++                    let (digits, exp) = float_exp(float, precision);
+ 
+                     fmt_float_exp(
+-                        w, fmt, false, alternate, precision, float, exp, left, pad_space, pad_zero,
++                        w, fmt, false, alternate, precision, digits, exp, left, pad_space, pad_zero,
+                     )?;
+                 } else {
+                     fmt_float_nonfinite(w, float, fmtcase.unwrap(), left, pad_space, pad_zero)?;
+@@ -1033,29 +1038,32 @@
+                     _ => panic!("this should not be possible"),
+                 };
+                 if float.is_finite() {
+-                    let (log, exp) = float_exp(float);
+                     // TODO: .is_uppercase()?
+                     let exp_fmt = if fmt as u32 & 32 == 32 { 'e' } else { 'E' };
+-                    let precision = precision.unwrap_or(6);
++                    // All significant digits; none asked for means one.
++                    let precision = precision.unwrap_or(6).max(1);
++                    let (digits, exp) = float_exp(float, precision - 1);
+                     let use_exp_format = exp < -4 || exp >= precision as isize;
+ 
+                     if use_exp_format {
+-                        // Length of integral part will always be 1 here,
+-                        // because that's how x/floor(log10(x)) works
+-                        let precision = precision.saturating_sub(1);
+                         fmt_float_exp(
+-                            w, exp_fmt, !alternate, alternate, precision, log, exp, left,
+-                            pad_space, pad_zero,
++                            w,
++                            exp_fmt,
++                            !alternate,
++                            alternate,
++                            precision - 1,
++                            digits,
++                            exp,
++                            left,
++                            pad_space,
++                            pad_zero,
+                         )?;
+                     } else {
+-                        // Length of integral part will be the exponent of
+-                        // the unused logarithm, unless the exponent is
+-                        // negative which in case the integral part must
+-                        // of course be 0, 1 in length
+-                        let len = 1 + cmp::max(0, exp).cast_unsigned();
+-                        let precision = precision.saturating_sub(len);
++                        // Zeros right after the point are not significant:
++                        // a negative exponent asks for that many more places.
++                        let places = (precision as isize - 1 - exp).cast_unsigned();
+                         fmt_float_normal(
+-                            w, !alternate, alternate, precision, float, left, pad_space, pad_zero,
++                            w, !alternate, alternate, places, float, left, pad_space, pad_zero,
+                         )?;
+                     }
+                 } else {

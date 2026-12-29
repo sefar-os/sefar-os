@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.66.2%20in%20development-D9824F" alt="Version 0.66.2, in development">
+  <img src="https://img.shields.io/badge/version-0.71.0%20preview-D9824F" alt="Version 0.71.0, preview">
   <img src="https://img.shields.io/badge/license-MPL--2.0-blue" alt="License: MPL-2.0">
   <img src="https://img.shields.io/badge/arch-x86--64%20UEFI-555" alt="x86-64 UEFI">
   <a href="https://sefar-os.org"><img src="https://img.shields.io/badge/website-sefar--os.org-1E1410" alt="Website"></a>
@@ -49,9 +49,10 @@
 |---|---|---|
 | **Kernel** | Rust `no_std`, UEFI boot with Sefar Boot, our own loader, several cores (SMP), preemptive scheduling, isolated processes, W^X and ASLR, its own syscall ABI | ✅ 🖥️ |
 | **Desktop** | Sefar Display and the desktop: windows, Dock, Files, Settings with 18 pages, Terminal, System Monitor, lock and first-run screens; liquid glass on the bar, Dock, menus and the side of windows, or none; light and dark themes (Tassili, Silk, Waves) | ✅ 🖥️ |
-| **Sefar Browser** | Chromium 160 (Blink, V8) ported to Sefar OS as a native program; WebGL 1 and 2 through ANGLE and SwiftShader, and in trial builds WebGL 1 on an Intel HD 4000; plays YouTube with sound on real hardware. Bookmarks, history, PDF, downloads, saved passwords, microphone and compiled JavaScript are tested in QEMU only | ✅ 🖥️ |
+| **Sefar Browser** | Chromium 160 (Blink, V8) ported to Sefar OS as a native program; WebGL 1 on the graphics card (Intel HD 4000 on real hardware, UHD 630 on a model of the card only), WebGL 2 on the processor through ANGLE and SwiftShader; plays YouTube with sound on real hardware. Bookmarks, history, PDF, downloads, saved passwords, microphone and compiled JavaScript are tested in QEMU only | ✅ 🖥️ |
 | **Everyday apps** | Text editor, picture viewer, calculator, pictures of the screen, one clipboard for text and pictures; the editor and the viewer open only the file you give them | ✅ 🖥️ |
-| **Graphics** | Sefar GPU Manager picks the signed driver for the card that is present. Intel HD 4000 (Gen7): copies, hardware cursor, and 3D for programs with vertex and pixel programs compiled from SPIR-V. Intel UHD 630: resolution and copies. Each card is held to its own memory with Intel VT-d. Long 3D runs have frozen the test laptop; the cause is not settled | 🚧 🖥️ |
+| **Sefar Sheet** | A native spreadsheet (`apps/sheet`), a signed package of its own that is not in the image: opens and saves `.xlsx` and `.csv`, 176 functions, sheets from right to left; what it cannot show stays in the file. Tried on the Mac and in QEMU, compared with LibreOffice, never yet with Excel | 🚧 |
+| **Graphics** | Sefar GPU Manager picks the signed driver for the card that is present. Intel HD 4000 (Gen7): copies, hardware cursor, and 3D for programs and WebGL pages, with vertex and pixel programs compiled from SPIR-V. Intel UHD 630 (Gen9): resolution, copies and 3D; one of the example's scenes still falls back to the processor on the real card. Each card is held to its own memory with Intel VT-d. Older drivers (up to 0.11.3) froze the test laptop in long 3D runs; three whole nights with later ones went without a freeze | 🚧 🖥️ |
 | **Driver SDK** | Write a display driver as a signed `.sr` package outside the kernel; the Bochs driver is the reference | ✅ |
 | **Storage** | SATA (AHCI), NVMe, VirtIO; FAT32 and ext2; an installer to the internal disk | ✅ 🖥️ |
 | **Updates** | A signed update from a USB drive or from inside, without installing again and with a way back to the version before | ✅ |
@@ -95,9 +96,9 @@ Download the images from **[sefar-os.org](https://sefar-os.org)**:
 - **Desktop Native**: the desktop with Sefar Browser.
 - **Server Native**: a console with login, networking and an HTTP server.
 
-The images offered there are 0.61.0. What this repository holds is newer (0.66.2) and has no public image yet.
+This repository holds the source of version 0.71.0. The site says which version each image is, with its size and SHA-256.
 
-Boot one in QEMU with UEFI firmware, or write it to a USB stick. The 0.61.0 images were tested in QEMU; later development builds run on the machines in [HARDWARE.md](HARDWARE.md).
+Boot one in QEMU with UEFI firmware, or write it to a USB stick. Most features are tested in QEMU; what was confirmed on real computers, and with which version, is in [HARDWARE.md](HARDWARE.md).
 
 ## Build from source
 
@@ -127,6 +128,7 @@ The pinned toolchain in `rust-toolchain.toml` installs itself. On Linux (Ubuntu 
 |---|---|
 | `boot/sefar-boot/` | Sefar Boot, our own UEFI loader |
 | `kernel/` | the Sefar Kernel: memory, scheduler, syscalls, file systems, drivers, network |
+| `apps/` | Sefar Sheet, the spreadsheet: an app built with the SDK |
 | `userspace/` | init, the desktop, display and GPU drivers, the audio service, shell and tools |
 | `crates/` | shared crates: TLS, Wi-Fi, ACPI (AML), HID, USB, packages, icons, pictures, updates, GPU and 3D |
 | `ports/` | changes to outside projects: Chromium, relibc, LLVM's C++ runtime |

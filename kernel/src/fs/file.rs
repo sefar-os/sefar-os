@@ -20,6 +20,12 @@ pub trait FileObj: Send + Sync {
     /// Write `data`; may block.
     fn write(&self, data: &[u8]) -> KResult<usize>;
     /// Would `read` return without blocking (data or end of file)?
+    /// Every transition to ready wakes the common I/O wait queue.
+    /// Drivers without this guarantee retain the one-tick safety poll.
+    fn reports_ready(&self) -> bool {
+        false
+    }
+
     fn ready(&self) -> bool {
         true
     }
@@ -122,6 +128,7 @@ pub mod flags {
 
 /// A regular file or directory opened through a path.
 pub struct OpenFile {
+    program: Option<Arc<super::demand::Image>>,
     node: Arc<Node>,
     pos: SpinLock<usize>,
     readable: bool,
@@ -164,6 +171,7 @@ pub(crate) fn open_node(node: Arc<Node>, fl: u64) -> KResult<FileRef> {
         node.data.lock().clear();
     }
     Ok(Arc::new(OpenFile {
+        program: node.load_program()?,
         node,
         pos: SpinLock::new(0),
         readable: fl & flags::READ != 0,
@@ -189,6 +197,12 @@ impl FileObj for OpenFile {
             return Err(Errno::IsDir);
         }
         let storage;
+        if let Some(program) = &self.program {
+            let mut pos = self.pos.lock();
+            let n = program.read_at(*pos, buf)?;
+            *pos += n;
+            return Ok(n);
+        }
         let data = if let Some(bytes) = self.node.resident {
             bytes
         } else {
@@ -274,6 +288,22 @@ pub struct Console;
 
 pub fn console() -> FileRef {
     Arc::new(Console)
+}
+
+/// What an installed app writes: on the console and in the kernel's log, as
+/// every program's messages. It reads nothing there.
+pub struct Messages;
+
+impl FileObj for Messages {
+    fn read(&self, _: &mut [u8]) -> KResult<usize> {
+        Err(Errno::BadF)
+    }
+    fn write(&self, data: &[u8]) -> KResult<usize> {
+        Console.write(data)
+    }
+    fn access_mode(&self) -> u64 {
+        1
+    }
 }
 
 /// Terminal settings of the console as Linux programs see them (`struct
@@ -522,6 +552,7 @@ pub struct PipeWriter(Arc<SpinLock<PipeBuf>>);
 /// A read-only file holding `data` (a snapshot, as `/proc` files are).
 pub fn snapshot(data: alloc::vec::Vec<u8>) -> FileRef {
     Arc::new(OpenFile {
+        program: None,
         node: super::Node::new(Kind::File, false, data),
         pos: SpinLock::new(0),
         readable: true,
@@ -553,7 +584,14 @@ impl Drop for PipeWriter {
     }
 }
 
+// Data and space changes signal IO_WAITERS. The last close is
+// delivered by the next tick. Retain a bounded safety poll for signals.
+const PIPE_RECHECK: u64 = 5;
+
 impl FileObj for PipeReader {
+    fn reports_ready(&self) -> bool {
+        true
+    }
     fn unread(&self) -> Option<usize> {
         Some(self.0.lock().data.len())
     }
@@ -585,7 +623,7 @@ impl FileObj for PipeReader {
             }
             crate::process::check_interrupt()?;
             crate::sched::stats::NAP_PIPE_READ.inc();
-            crate::sched::io_wait(seq, 1);
+            crate::sched::io_wait(seq, PIPE_RECHECK);
         }
     }
 
@@ -620,7 +658,7 @@ impl FileObj for PipeWriter {
             if done < data.len() {
                 crate::process::check_interrupt()?;
                 crate::sched::stats::NAP_PIPE_WRITE.inc();
-                crate::sched::io_wait(seq, 1);
+                crate::sched::io_wait(seq, PIPE_RECHECK);
             }
         }
         Ok(done)
@@ -648,6 +686,9 @@ impl EventFd {
 }
 
 impl FileObj for EventFd {
+    fn reports_ready(&self) -> bool {
+        true
+    }
     fn read(&self, buf: &mut [u8]) -> KResult<usize> {
         if buf.len() < 8 {
             return Err(Errno::Inval);

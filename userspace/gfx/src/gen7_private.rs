@@ -187,16 +187,17 @@ impl Space {
 
 impl Engine {
     /// A job that reaches nothing but the pages of `s`. The ring and the
-    /// fence stay in the shared table.
+    /// fence stay in the shared table. `f` runs its lists in the ring it is
+    /// given.
     pub(super) fn inside<D: Io>(
         &mut self,
         io: &mut D,
         ring: Ring,
         s: Space,
-        f: impl FnOnce(&mut Self, &mut D) -> Done,
+        f: impl FnOnce(&mut Self, &mut D, Ring) -> Done,
     ) -> Done {
         self.job(io, ring, |e, io| {
-            let done = e.enter(io, ring, s).and_then(|()| f(e, io));
+            let done = e.enter(io, ring, s).and_then(|()| f(e, io, ring));
             e.ahead = None;
             // One that hangs keeps its table until it is restarted.
             done?;
@@ -416,7 +417,9 @@ impl Engine {
             h: 32,
             pitch: 128,
         });
-        self.inside(io, COPY, s, |e, io| e.send_copy(io, to, from, SQUARE, 0, 0))
+        self.inside(io, COPY, s, |e, io, _| {
+            e.send_copy(io, to, from, SQUARE, 0, 0)
+        })
     }
 
     /// Each program copies its page: same addresses, other memory.
@@ -469,7 +472,7 @@ impl Engine {
         self.prepare(io);
         fill(io, s.first + page, |_| GUARD);
         s.map(io, own(STATE), self.memory + STATE as u32 * PAGE, 1);
-        self.inside(io, DRAW, s, |e, io| e.send_draw(io, None, RED))?;
+        self.inside(io, DRAW, s, |e, io, _| e.send_draw(io, None, RED))?;
         self.untouched(io)?;
         if !triangle_on(io, s.first + page) {
             return Err("a program's drawing is not in its memory");
@@ -483,7 +486,7 @@ impl Engine {
             limit_us: speed::LIMIT_US,
             ..COPY
         };
-        let ended = self.inside(io, ring, s, |e, io| e.endless_copy(io, ring));
+        let ended = self.inside(io, ring, s, |e, io, ring| e.endless_copy(io, ring));
         if ended.is_ok() || self.restarts == 0 {
             return Err("it ended by itself");
         }

@@ -10,6 +10,7 @@
 //!
 //! Lock order: node locks -> heap.
 
+pub(crate) mod demand;
 pub mod ext2;
 pub mod fat;
 pub mod file;
@@ -69,6 +70,7 @@ pub struct Node {
     pub(crate) data: SpinLock<Vec<u8>>,
     // Immutable boot executables and resources live for the entire boot. No mutable
     // Vec alias survives once the buffer is exposed to user page tables.
+    program: Option<demand::Program>,
     resident: Option<&'static [u8]>,
     children: SpinLock<BTreeMap<String, Arc<Node>>>,
     /// How many names it has (hard links): Linux `st_nlink`.
@@ -81,6 +83,7 @@ impl Node {
             kind,
             writable,
             data: SpinLock::new(data),
+            program: None,
             resident: None,
             children: SpinLock::new(BTreeMap::new()),
             names: core::sync::atomic::AtomicU32::new(1),
@@ -94,7 +97,13 @@ impl Node {
         node
     }
 
+    fn load_program(&self) -> KResult<Option<Arc<demand::Image>>> {
+        self.program.as_ref().map(demand::Program::load).transpose()
+    }
     fn data_len(&self) -> u64 {
+        if let Some(program) = &self.program {
+            return program.size as u64;
+        }
         self.resident
             .map_or_else(|| self.data.lock().len(), |d| d.len()) as u64
     }
@@ -139,6 +148,9 @@ pub trait FileSystem: Send + Sync {
     fn open(&self, path: &[&str], flags: u64) -> KResult<file::FileRef>;
     fn mkdir(&self, path: &[&str]) -> KResult<()>;
     fn unlink(&self, path: &[&str]) -> KResult<()>;
+    fn program_node(&self, _path: &[&str]) -> Option<Arc<Node>> {
+        None
+    }
     /// The bytes of an image file that shows through this file system.
     fn resident(&self, _path: &[&str]) -> Option<&'static [u8]> {
         None
@@ -368,6 +380,19 @@ pub(crate) fn resident_image(path: &str) -> Option<&'static [u8]> {
     walk(&comps).ok()?.resident
 }
 
+pub(crate) fn demand_image(path: &str) -> KResult<Option<Arc<demand::Image>>> {
+    let comps = components(path)?;
+    let node = if let Some((fs, rest)) = mounted(&comps) {
+        fs.program_node(&rest)
+    } else {
+        walk(&comps).ok()
+    };
+    match node {
+        Some(n) => n.load_program(),
+        None => Ok(None),
+    }
+}
+
 /// Whole file contents (used to load programs).
 pub fn read_file(path: &str) -> KResult<Vec<u8>> {
     let (kind, size) = stat(path)?;
@@ -576,13 +601,25 @@ pub fn mount_disks() {
     }
 }
 
+/// The disks in the order their volumes are taken for /disk and /data: the
+/// one the system started from first. With `disk=usb` on the kernel command
+/// line a USB drive goes first even if the loader could not say what it
+/// started from, so a trial from a USB drive leaves the disks inside the
+/// computer alone (docs/sefar-ai-model-plan.md).
+fn volume_order() -> Vec<Arc<dyn crate::drivers::block::BlockDevice>> {
+    let usb = crate::boot::cmdline_value(crate::boot::cmdline(), "disk") == Some("usb");
+    let mut devs = crate::drivers::block::devices();
+    devs.sort_by_key(|d| {
+        let other = !crate::install::is_boot_device(&**d);
+        (usb && !d.name().starts_with("usb"), other)
+    });
+    devs
+}
+
 /// The ext2 volume labelled `SEFAR-DATA`, if a disk has one: mounted at
 /// `/data` (Unix files: links, owners, modes; phase F).
 fn mount_data_volume() {
-    // The disk the system started from first, as for /disk.
-    let mut devs = crate::drivers::block::devices();
-    devs.sort_by_key(|d| !crate::install::is_boot_device(&**d));
-    for dev in devs {
+    for dev in volume_order() {
         if let Ok(fs) = find_data(&dev) {
             let fs = Arc::new(fs);
             let _ = mount("/data", fs.clone());
@@ -636,9 +673,7 @@ fn mount_save_volume() {
     // The drive the system started from comes first: started from a USB
     // drive, its own save partition is /disk, even with other disks inside
     // the computer. (A CD is not a block device here.)
-    let mut devs = crate::drivers::block::devices();
-    devs.sort_by_key(|d| !crate::install::is_boot_device(&**d));
-    for dev in devs {
+    for dev in volume_order() {
         match fat::Fat::mount(dev.clone()) {
             Ok(fs) => {
                 *DISK_DEVICE.lock() = Some(dev.name().into());
@@ -1011,7 +1046,7 @@ pub fn init() {
             let t = crate::time::now_us();
             let mut stream = tar::Stream::new();
             let mut err = None;
-            let r = inflate::gunzip(data, &mut |piece| {
+            let r = inflate::member(data, &mut |piece| {
                 // Unpacking is most of a boot's splash time: the loading
                 // icon's next frame, when it is due (every 64 KiB here).
                 crate::drivers::splash::tick();
@@ -1031,11 +1066,16 @@ pub fn init() {
             if r.is_ok() && err.is_none() && !stream.finished() {
                 err = Some("archive ends early");
             }
+            if let (Ok((_, end)), None) = (r, err)
+                && let Err(e) = demand::register(&root, &data[end..])
+            {
+                crate::kprintln!("[vfs] invalid app index: {}", e);
+            }
             match (r, err) {
                 (_, Some(e)) | (Err(e), None) => crate::kprintln!("[vfs] initrd: {}", e),
-                (Ok(n), None) => crate::kprintln!(
+                (Ok((n, end)), None) => crate::kprintln!(
                     "[vfs] initrd: {} KiB compressed, {} KiB unpacked in {} ms",
-                    data.len() / 1024,
+                    end / 1024,
                     n / 1024,
                     (crate::time::now_us() - t) / 1000
                 ),

@@ -382,6 +382,27 @@ extern "C" fn sefar_not_here() -> Code {
     ERROR_EXTENSION_NOT_PRESENT
 }
 
+/// What the card drew, what not and why, as text that ends with a zero, cut
+/// to `room` bytes. How long it is without the zero.
+///
+/// # Safety
+/// `to` has so much room.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sefar_vk_meter(to: *mut u8, room: usize) -> usize {
+    let text = crate::meter::report(crate::card::state());
+    let mut len = text.len().min(room.saturating_sub(1));
+    while !text.is_char_boundary(len) {
+        len -= 1;
+    }
+    if room != 0 {
+        unsafe {
+            to.copy_from_nonoverlapping(text.as_ptr(), len);
+            to.add(len).write(0);
+        }
+    }
+    len
+}
+
 unsafe extern "C" {
     fn sw_vkEnumeratePhysicalDevices(
         i: InstanceHandle,

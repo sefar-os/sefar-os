@@ -31,6 +31,11 @@ with open(raid, "wb") as f:
 save = os.path.join(tmp, "save.img")
 subprocess.run(["./scripts/make-disk.sh", save], check=True, stdout=subprocess.DEVNULL)
 
+if probe := os.environ.get("TEST_LIMITS_PROBE"):
+    subprocess.run(["mmd", "-i", save, "::/apps", "::/apps/org.sefar.check"], check=True)
+    for name in ("::/probe", "::/apps/org.sefar.check/program"):
+        subprocess.run(["mcopy", "-i", save, probe, name], check=True)
+
 failures = []
 def check(ok, what):
     print(("PASS" if ok else "FAIL") + ": install: " + what, flush=True)
@@ -87,6 +92,9 @@ try:
         send(q, b"root\r"); wait_for(out, "Choose one now")
         send(q, b"rootpw-42\r"); wait_for(out, "Repeat it: "); send(q, b"rootpw-42\r")
         check(wait_for(out, "root@sefar:/$ "), "logged in as root")
+        if probe:
+            send(q, b"/disk/probe --limits\r")
+            check(wait_for(out, "LIMITS PASS", timeout=10), "files, spawn, network denied/allowed/denied")
         send(q, b"install\r")
         check(wait_for(out, f"{T}") and wait_for(out, "holds /disk"),
               f"`install` lists the blank {T} disk and marks the save disk")

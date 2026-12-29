@@ -9,8 +9,9 @@ over a stand-in for the system (scripts/preview/libsefar.rs). It shows the
 inside of the window only: it is for looking at a layout quickly, and no
 proof that the app works on the system.
 
-Usage: preview-app.py calculator [OUT]   (OUT: build/preview/NAME)
-       preview-app.py test               the tests of gui and the SDK
+Usage: preview-app.py calculator [OUT [PART]]   (OUT: build/preview/NAME;
+                                 PART: only pictures with it in their name)
+       preview-app.py test [app]         the tests of gui, the SDK and the apps
 """
 import os
 import re
@@ -21,13 +22,16 @@ import sys
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APPS = {"calculator": "examples/calculator", "editor": "userspace/editor", "images": "userspace/images",
+APPS = {"calculator": "examples/calculator", "editor": "userspace/editor", "images": "userspace/images", "sheet": "apps/sheet",
         # Not an SDK app: a part of the desktop, over a picture of a screen.
         "shot": "userspace/desktop"}
+# Crates of an app's own.
+CRATES = {"sheet": {"sheet-core": "apps/sheet/core"}}
 # Modules with tests of their own, which name each other through `super`.
 TESTED = {"userspace/editor/src": ("doc", "page"), "userspace/desktop/src": ("shot_view",),
           "userspace/desktop/src/wayland": ("clipboard",),
-          "userspace/images/src": ("viewer",)}
+          "userspace/images/src": ("viewer",),
+          "apps/sheet/src": ("typing", "view", "window", "words")}
 name = sys.argv[1]
 testing = name == "test"
 app = os.path.join(ROOT, APPS["calculator" if testing else name])
@@ -50,7 +54,7 @@ def read(path):
 
 
 def crate(name, deps=(), kind="lib"):
-    lines = "".join(f'{d} = {{ path = "../{p}" }}\n' for d, p in deps)
+    lines = "".join(f'{d} = {{ path = "{os.path.join("..", p)}" }}\n' for d, p in deps)
     put(f"{name}/Cargo.toml", f'[package]\nname = "{ {"sdk": "sefar-sdk", "manifest": "sefar-manifest", "picture": "sefar-picture"}.get(name, name)}"\n'
         f'version = "0.1.0"\nedition = "2024"\n\n[dependencies]\n{lines}')
 
@@ -75,14 +79,15 @@ for f in os.listdir(os.path.join(ROOT, "userspace/gui/fonts")):
     a, b = os.path.join(ROOT, "userspace/gui/fonts", f), os.path.join(work, "gui/fonts", f)
     if not os.path.isfile(b) or open(a, "rb").read() != open(b, "rb").read():
         shutil.copyfile(a, b)
-crate("app", [("sefar-sdk", "sdk"), ("sefar-picture", "picture"), ("gui", "gui"), ("libsefar", "libsefar")])
+crate("app", [("sefar-sdk", "sdk"), ("sefar-picture", "picture"), ("gui", "gui"), ("libsefar", "libsefar")]
+      + [(c, os.path.join(ROOT, d)) for n in (CRATES if testing else [name]) for c, d in CRATES.get(n, {}).items()])
 env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=os.path.join(work, "target"))
 if testing:
     put("app/src/main.rs", "extern crate alloc;\nfn main() {}\n" + "".join(
         f"#[allow(dead_code)]\nmod t{i} {{\n" + "".join(
             f'#[path = "{ROOT}/{d}/{m}.rs"]\npub mod {m};\n' for m in ms) + "}\n"
         for i, (d, ms) in enumerate(TESTED.items())))
-    sys.exit(subprocess.run(["cargo", "test", "--quiet", "-j", "1", "-p", "gui", "-p", "sefar-sdk", "-p", "app",
+    sys.exit(subprocess.run(["cargo", "test", "--quiet", "-j", "1", *(f"-p={p}" for p in sys.argv[2:] or ["gui", "sefar-sdk", "app"]),
                              # one by one: gui/src/timing.rs counts for one thread
                              "--", "--test-threads=1"],
                             cwd=work, env=env).returncode)
@@ -92,7 +97,7 @@ os.makedirs(out, exist_ok=True)
 for f in os.listdir(out):
     if f.endswith((".rgb", ".png")):
         os.remove(os.path.join(out, f))
-subprocess.run(["cargo", "run", "--quiet", "-j", "1", "-p", "app", "--", out], cwd=work, env=env, check=True)
+subprocess.run(["cargo", "run", "--quiet", "-j", "1", "-p", "app", "--", out, *sys.argv[3:]], cwd=work, env=env, check=True)
 
 
 def chunk(kind, data):

@@ -43,12 +43,13 @@ extern crate alloc;
 
 mod controls;
 mod keys;
+mod popover;
 mod theme;
 mod ui;
 mod window;
 mod wire;
 
-pub use controls::{Drag, Item, Look, Menu, Question, Typed};
+pub use controls::{Drag, Item, Look, Menu, Question, ScrollBar, Typed};
 pub use gui::{self, Canvas, Field, Rect, Sign, Style, blend, rgb};
 pub use keys::Key;
 pub use libsefar;
@@ -61,10 +62,13 @@ pub use libsefar;
 /// s.write(&pcm_bytes)?; // little-endian, interleaved; waits when ahead
 /// ```
 pub use libsefar::audio;
+pub use popover::Popover;
 pub use sefar_manifest as manifest;
 pub use theme::Theme;
 pub use ui::{Align, Touch, Ui};
-pub use window::{Ask, Button, Document, Error, Event, Given, Held, SOCKET, Saved, Window};
+pub use window::{
+    Ask, Button, Document, Error, Event, Given, Held, MOST_SAVED, SOCKET, Saved, Window,
+};
 
 /// This SDK's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -94,6 +98,14 @@ pub trait App {
     /// picture, say). True: there is something new to draw.
     fn work(&mut self) -> bool {
         false
+    }
+
+    /// Work on the file just given that was not saved when the program last
+    /// ended (it or the computer stopped): when it was kept
+    /// ("2026-12-27 14:32"), and
+    /// what `Ask::Draft` kept.
+    fn draft(&mut self, time: alloc::string::String, data: alloc::vec::Vec<u8>) {
+        let _ = (time, data);
     }
 
     /// The person asked to close the window: true closes it (and ends
@@ -144,6 +156,8 @@ fn serve(mut win: Window, title: &str, mut theme: Theme, app: &mut dyn App) -> i
     }
     let mut input = ui::Input::default();
     let mut dirty = true;
+    // When the program wants its next picture, if nothing happens before.
+    let mut wake: Option<u64> = None;
     loop {
         while let Some(e) = win.next_event() {
             if e == Event::Close {
@@ -172,13 +186,19 @@ fn serve(mut win: Window, title: &str, mut theme: Theme, app: &mut dyn App) -> i
             app.given(g);
             dirty = true;
         }
+        if let Some((time, data)) = win.draft() {
+            app.draft(time, data);
+            dirty = true;
+        }
         if let Some(e) = win.failed() {
             libsefar::println!("{}: {}", title, e);
             return 1;
         }
-        if dirty {
+        let now = libsefar::uptime_ms();
+        if dirty || wake.is_some_and(|at| at <= now) {
             picture(&mut win, &mut input, &theme, app);
             dirty = false;
+            wake = input.wake.take().map(|ms| now.saturating_add(ms));
             if input.quit {
                 return 0;
             }
@@ -194,7 +214,7 @@ fn serve(mut win: Window, title: &str, mut theme: Theme, app: &mut dyn App) -> i
             dirty = true;
             win.wait(0);
         } else {
-            win.wait(u64::MAX);
+            win.wait(wake.map_or(u64::MAX, |at| at.saturating_sub(libsefar::uptime_ms())));
         }
     }
 }
@@ -203,7 +223,19 @@ fn serve(mut win: Window, title: &str, mut theme: Theme, app: &mut dyn App) -> i
 /// it: the window is opened for its id, titled with its name, in Arabic
 /// when the desktop is. Returns as `run` does; 1 if the file is refused.
 pub fn run_app(manifest: &str, size: (i32, i32), app: &mut dyn App) -> i32 {
+    run_app_with(manifest, size, &[], app)
+}
+
+/// The same, with the program's own `args`. An app that says which files it
+/// opens (`opens` in its `sefar.toml`) was started isolated: its window's
+/// connection is there already, and `--ar` or `--en` says the language.
+/// Started from the Terminal it opens its window as any program does, and
+/// has no files.
+pub fn run_app_with(manifest: &str, size: (i32, i32), args: &[&str], app: &mut dyn App) -> i32 {
     match manifest::parse(manifest) {
+        Ok(m) if !m.opens().is_empty() && args.iter().any(|a| ["--ar", "--en"].contains(a)) => {
+            run_isolated((m.name, m.name_ar), m.id, size, args, app)
+        }
         Ok(m) => {
             let title = if Theme::desktop().arabic {
                 m.name_ar
@@ -262,11 +294,12 @@ fn picture(win: &mut Window, input: &mut ui::Input, theme: &Theme, app: &mut dyn
 macro_rules! main {
     ($size:expr, $app:expr) => {
         $crate::libsefar::entry!(__sefar_sdk_main);
-        fn __sefar_sdk_main(_args: &[&str]) -> i32 {
+        fn __sefar_sdk_main(args: &[&str]) -> i32 {
             let mut app = $app;
-            $crate::run_app(
+            $crate::run_app_with(
                 include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sefar.toml")),
                 $size,
+                args,
                 &mut app,
             )
         }

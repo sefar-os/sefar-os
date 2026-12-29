@@ -5,13 +5,12 @@
 //! what a draw needs for that, and a row of pictures when the driver
 //! starts, each with one more thing. The first two hand finished corners
 //! through, so that a stage that is told wrong is not taken for a program
-//! that is wrong. All of it only in a build with SEFAR_GEN7_VERTICES set.
+//! that is wrong. All of it only in a build that has it (`BUILT`).
 use super::*;
 use alloc::boxed::Box;
 use sefar_3d::raw_corners;
 
-pub(in super::super) const VERTICES: bool =
-    cfg!(test) || option_env!("SEFAR_GEN7_VERTICES").is_some();
+pub(in super::super) const VERTICES: bool = BUILT.vertices;
 
 /// Who works the corners of a test picture out.
 #[derive(Clone, Copy, PartialEq)]
@@ -43,10 +42,14 @@ pub(in super::super) fn elements(
     attributes: &[Attribute],
 ) -> Vec<[u32; 2]> {
     let given = |l: &u32| attributes.iter().find(|a| a.location == *l);
-    let mut all: Vec<_> = program.fetched.iter().map(|l| element(given(l))).collect();
+    let mut all: Vec<_> = program
+        .fetched
+        .iter()
+        .map(|l| put::element(given(l)))
+        .collect();
     if all.is_empty() {
         // One there has to be, and the thread has room for it: zeros.
-        all.push(element(None));
+        all.push(put::element(None));
     }
     all
 }

@@ -27,6 +27,8 @@ pub const MOST_DRAWS: usize = 256;
 const MOST_PROGRAMS: usize = 128;
 const MOST_COUNT: u32 = 1 << 24;
 const HEAD: usize = 12;
+/// Samples, where there are more than one.
+const FOUR: u32 = 4;
 /// Where a page starts.
 const PAGE: usize = 1024;
 
@@ -45,6 +47,64 @@ pub struct Canvas {
     pub stencil: Option<usize>,
     /// Bit 6 of what lies in tiles is changed.
     pub turned: bool,
+    /// Four samples a pixel, and in which order their depths lie
+    /// ([`tiles::sample_at`]). Colors then begin with a page too, and are in
+    /// tiles, as told there.
+    pub four: Option<u8>,
+}
+impl Canvas {
+    /// Bytes from line to line of the tiles of depths and stencils, and how
+    /// many lines.
+    pub fn depths(&self) -> (u32, u32) {
+        match self.four {
+            Some(_) => tiles::four_depths(self.width, self.height),
+            None => tiles::depths(self.width, self.height),
+        }
+    }
+    pub fn stencils(&self) -> (u32, u32) {
+        match self.four {
+            Some(_) => tiles::four_stencils(self.width, self.height),
+            None => tiles::stencils(self.width, self.height),
+        }
+    }
+    /// Words of all colors.
+    pub fn color_words(&self) -> usize {
+        match self.four {
+            Some(_) => {
+                let (pitch, lines) = tiles::depths(self.width, self.height);
+                (pitch * lines) as usize
+            }
+            None => self.pitch as usize * self.height as usize,
+        }
+    }
+    /// Of a sample's color, among all words; of its depth, among theirs;
+    /// of its stencil, among their bytes.
+    pub fn color_at(&self, x: u32, y: u32, sample: u32) -> usize {
+        match self.four {
+            Some(_) => {
+                let (pitch, lines) = tiles::depths(self.width, self.height);
+                let before = (pitch * lines / 4 * sample) as usize;
+                self.color + before + tiles::depth_at(x, y, pitch, self.turned)
+            }
+            None => self.color + (y * self.pitch + x) as usize,
+        }
+    }
+    pub fn depth_at(&self, x: u32, y: u32, sample: u32) -> usize {
+        let (x, y) = self.sample(x, y, sample);
+        tiles::depth_at(x, y, self.depths().0, self.turned)
+    }
+    pub fn stencil_at(&self, x: u32, y: u32, sample: u32) -> usize {
+        let (x, y) = self.sample(x, y, sample);
+        tiles::stencil_at(x, y, self.stencils().0, self.turned)
+    }
+    fn sample(&self, x: u32, y: u32, n: u32) -> (u32, u32) {
+        self.four
+            .map_or((x, y), |order| tiles::sample_at(x, y, n, order))
+    }
+    /// Samples a pixel.
+    pub fn samples(&self) -> u32 {
+        if self.four.is_some() { 4 } else { 1 }
+    }
 }
 
 /// One draw.
@@ -53,6 +113,8 @@ pub struct Work<'a> {
     pub state: State,
     pub live: Live,
     pub topology: Topology,
+    /// For a canvas with four samples.
+    pub cover: Cover,
     pub part: Part,
     /// SPIR-V, vertices and pixels.
     pub programs: [&'a [u32]; 2],
@@ -124,7 +186,7 @@ const TOPOLOGY: [Topology; 6] = [
 
 /// Words of the state and all that goes with it.
 const STATE: usize = 17;
-fn pack_state(s: &State, l: &Live, t: Topology) -> [u32; STATE] {
+fn pack_state(s: &State, l: &Live, t: Topology, c: &Cover) -> [u32; STATE] {
     let mix = |(a, how, b): (Factor, Sum, Factor)| {
         number(&FACTOR, a) | number(&SUM, how) << 4 | number(&FACTOR, b) << 8
     };
@@ -168,9 +230,11 @@ fn pack_state(s: &State, l: &Live, t: Topology) -> [u32; STATE] {
     all[4] = blend;
     all[5..7].copy_from_slice(&marks);
     all[7..16].copy_from_slice(&numbers);
+    // Nothing where it says nothing, as before there was any.
+    all[16] = u32::from(c.mask ^ 15) | u32::from(c.by_opacity) << 4 | u32::from(c.opaque) << 5;
     all
 }
-fn unpack_state(w: &[u32; STATE]) -> Result<(State, Live, Topology), &'static str> {
+fn unpack_state(w: &[u32; STATE]) -> Result<(State, Live, Topology, Cover), &'static str> {
     let odd = w[0] >> 11 != 0
         || w[0] & 8 != 0
         || w[1] >> 5 != 0
@@ -179,7 +243,7 @@ fn unpack_state(w: &[u32; STATE]) -> Result<(State, Live, Topology), &'static st
         || w[4] & 0x7000_f000 != 0
         || w[5] >> 24 != 0
         || w[6] >> 24 != 0
-        || w[16] != 0
+        || w[16] >> 6 != 0
         || (w[2] ^ w[3]) & 1 != 0;
     if odd {
         return Err("a choice that does not exist");
@@ -241,7 +305,12 @@ fn unpack_state(w: &[u32; STATE]) -> Result<(State, Live, Topology), &'static st
         mix: [n[5], n[6], n[7], n[8]],
         marks: [mark(w[5]), mark(w[6])],
     };
-    Ok((state, live, nth(&TOPOLOGY, w[0] >> 8 & 7)?))
+    let cover = Cover {
+        mask: w[16] as u8 & 15 ^ 15,
+        by_opacity: w[16] & 16 != 0,
+        opaque: w[16] & 32 != 0,
+    };
+    Ok((state, live, nth(&TOPOLOGY, w[0] >> 8 & 7)?, cover))
 }
 
 /// An order while it is written.
@@ -318,7 +387,7 @@ impl Letter {
         let to = &mut self.draws;
         let start = to.len();
         to.push(0);
-        to.extend(pack_state(&w.state, &w.live, w.topology));
+        to.extend(pack_state(&w.state, &w.live, w.topology, &w.cover));
         to.extend(w.part.pack());
         to.extend([
             vertex,
@@ -340,7 +409,7 @@ impl Letter {
         for (t, order) in &w.textures {
             to.extend(t.pack());
             let order = order.iter().rev().fold(0, |v, &n| v << 4 | u32::from(n));
-            to.push(order | u32::from(t.look.depth) << 31);
+            to.push(order | u32::from(t.look.depth) << 31 | u32::from(t.tiled) << 30);
         }
         to.extend(w.uniforms.iter().flatten().map(|u| u.len() as u32));
         w.uniforms
@@ -364,7 +433,7 @@ impl Letter {
             page(c.stencil),
             self.known.len() as u32,
             self.count as u32,
-            0,
+            c.four.map_or(0, |order| FOUR | u32::from(order) << 4),
             0,
             0,
         ];
@@ -420,6 +489,11 @@ pub fn read(words: &[u32], memory: usize) -> Result<Read<'_>, &'static str> {
         depth: page(h[5]),
         stencil: page(h[6]),
         turned: h[3] >> 31 != 0,
+        four: match h[9] {
+            0 => None,
+            v if v & 15 == FOUR && v >> 4 < tiles::ORDERS.into() => Some((v >> 4) as u8),
+            _ => return Err("this many samples"),
+        },
     };
     if h[3] & 0x3fff_0000 != 0 || !(width..=2 * MOST_SIDE).contains(&c.pitch) {
         return Err("a picture of this size");
@@ -427,12 +501,19 @@ pub fn read(words: &[u32], memory: usize) -> Result<Read<'_>, &'static str> {
     // Where nothing else may be, whole pages: the card reads and writes
     // whole tiles.
     let mut own: Vec<(usize, usize)> = Vec::with_capacity(3);
-    let color = c.pitch as usize * (height as usize - 1) + width as usize;
     let tiled = |(pitch, lines): (u32, u32)| (pitch * lines) as usize / 4;
-    let deep = c.depth.map(|at| (at, tiled(tiles::depths(width, height))));
-    let marks = c
-        .stencil
-        .map(|at| (at, tiled(tiles::stencils(width, height))));
+    let color = match c.four {
+        None => c.pitch as usize * (height as usize - 1) + width as usize,
+        Some(_) => {
+            let own = tiles::depths(width, height);
+            if !c.color.is_multiple_of(PAGE) || c.pitch * 4 != own.0 {
+                return Err("a picture of this size");
+            }
+            tiled(own) * 4
+        }
+    };
+    let deep = c.depth.map(|at| (at, tiled(c.depths())));
+    let marks = c.stencil.map(|at| (at, tiled(c.stencils())));
     for (at, words) in [Some((c.color, color)), deep, marks].into_iter().flatten() {
         let end = at.checked_add(words).filter(|end| *end <= memory);
         let end = end.ok_or("a picture outside its memory")?;
@@ -442,7 +523,7 @@ pub fn read(words: &[u32], memory: usize) -> Result<Read<'_>, &'static str> {
         own.push((at, end));
     }
     let (programs, draws) = (h[7] as usize, h[8] as usize);
-    if programs > MOST_PROGRAMS || draws > MOST_DRAWS || h[9..] != [0; 3] {
+    if programs > MOST_PROGRAMS || draws > MOST_DRAWS || h[10..] != [0; 2] {
         return Err("an order that does not add up");
     }
     let mut known = Vec::with_capacity(programs);
@@ -477,7 +558,10 @@ fn one_draw<'a>(
     known: &[&'a [u32]],
     memory: usize,
 ) -> Result<Work<'a>, &'static str> {
-    let (state, live, topology) = unpack_state(rest.some()?)?;
+    let (state, live, topology, cover) = unpack_state(rest.some()?)?;
+    if c.four.is_none() && cover != Cover::default() {
+        return Err("samples that are not there");
+    }
     let part = Part::unpack(*rest.some()?);
     let fits = match topology {
         // They may reach past the view.
@@ -537,13 +621,14 @@ fn one_draw<'a>(
         let mut t = Stored::unpack([a, b, look, more])?;
         t.look.depth = order >> 31 != 0;
         let from: [u8; 4] = core::array::from_fn(|n| (order >> (n * 4) & 15) as u8);
-        if order >> 16 & 0x7fff != 0 || from.iter().any(|n| *n > 5) {
+        t.tiled = order >> 30 & 1 != 0;
+        if order >> 16 & 0x3fff != 0 || from.iter().any(|n| *n > 5) {
             return Err("a choice that does not exist");
         }
-        if t.look.depth && !t.plain() {
+        if (t.look.depth || t.tiled) && !t.plain() {
             return Err("levels of depths");
         }
-        let words = match t.look.depth {
+        let words = match t.look.depth || t.tiled {
             true => {
                 let (pitch, lines) = tiles::depths(t.width, t.height);
                 (pitch * lines) as usize / 4
@@ -571,6 +656,7 @@ fn one_draw<'a>(
         state,
         live,
         topology,
+        cover,
         part,
         programs: [program(vertex)?, program(pixel)?],
         links,
@@ -589,14 +675,23 @@ fn one_draw<'a>(
 pub struct Reply {
     pub done: usize,
     pub turned: bool,
+    /// It draws with four samples too, whose depths lie in this order.
+    pub four: Option<u8>,
     pub most_pixels: u32,
     /// Why the next draw is not done; nothing if all are.
     pub why: alloc::string::String,
 }
-pub fn reply(done: usize, turned: bool, most_pixels: u32, why: &str) -> [u32; REPLY] {
+pub fn reply(
+    done: usize,
+    turned: bool,
+    four: Option<u8>,
+    most_pixels: u32,
+    why: &str,
+) -> [u32; REPLY] {
     let mut all = [0; REPLY];
     (all[0], all[1]) = (ANSWER, done as u32);
-    (all[2], all[3]) = (u32::from(turned), most_pixels);
+    let four = four.map_or(0, |order| 2 | u32::from(order) << 2);
+    (all[2], all[3]) = (u32::from(turned) | four, most_pixels);
     for (n, b) in why.bytes().take((REPLY - 4) * 4).enumerate() {
         all[4 + n / 4] |= u32::from(b) << (n % 4 * 8);
     }
@@ -607,6 +702,7 @@ pub fn hear(words: &[u32; REPLY]) -> Option<Reply> {
     (words[0] == ANSWER).then(|| Reply {
         done: words[1] as usize,
         turned: words[2] & 1 != 0,
+        four: (words[2] & 2 != 0).then_some((words[2] >> 2 & 3) as u8),
         most_pixels: words[3],
         why: bytes.take_while(|b| *b != 0).map(char::from).collect(),
     })
@@ -621,6 +717,8 @@ pub struct Near<'a> {
     pub run: Box<dyn FnMut(&mut [u32], usize) -> Result<(), &'static str> + 'a>,
     pub rgba: bool,
     pub turned: bool,
+    /// Textures of one level lie in tiles, as the colors of four samples do.
+    pub tiled: bool,
     pub why: alloc::string::String,
 }
 /// Red and blue change places.
@@ -632,11 +730,24 @@ impl Renderer for Near<'_> {
         "a driver"
     }
     fn draw(&mut self, p: &Pipeline, d: &Draw, to: &mut Target) -> Result<Drawn, &'static str> {
+        self.draw_with(p, d, to, None)
+    }
+}
+impl Near<'_> {
+    /// As [`four`](super::four), if it is told in which order depths lie.
+    pub fn draw_with(
+        &mut self,
+        p: &Pipeline,
+        d: &Draw,
+        to: &mut Target,
+        four: Option<(u8, Cover)>,
+    ) -> Result<Drawn, &'static str> {
         let (w, h) = (to.width, to.height);
         let Some(part) = wire::reach(d, w, h) else {
             return Ok(Drawn::default());
         };
         let turned = self.turned;
+        let cover = four.map_or_else(Cover::default, |f| f.1);
         // First the order, then everything else page by page.
         let mut next = 16 * PAGE;
         let total = self.memory.len();
@@ -645,41 +756,37 @@ impl Renderer for Near<'_> {
             next = (at + words).next_multiple_of(PAGE);
             (next <= total).then_some(at).ok_or("no room")
         };
-        let places = || (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
-        // Off the start of a page, and lines apart.
-        let pitch = w + 12;
-        let color = room((pitch * h) as usize + 4)? + 4;
-        let at = |(x, y): (u32, u32)| (y * pitch + x) as usize;
-        for (xy, from) in places().zip((0..h).flat_map(|y| {
-            let from = (y * to.pitch) as usize;
-            from..from + w as usize
-        })) {
-            let v = to.color[from];
-            self.memory[color + at(xy)] = if self.rgba { other(v) } else { v };
-        }
-        let deep = tiles::depths(w, h);
-        let marks = tiles::stencils(w, h);
-        let depth_at = |(x, y)| tiles::depth_at(x, y, deep.0, turned);
-        let mark_at = |(x, y)| tiles::stencil_at(x, y, marks.0, turned);
-        let mut depth = None;
-        if let Some(from) = &to.depth {
-            let at = room((deep.0 * deep.1) as usize / 4)?;
-            for (xy, v) in places().zip(from.iter()) {
-                self.memory[at + depth_at(xy)] = v.to_bits();
+        let mut canvas = Canvas {
+            width: w,
+            height: h,
+            color: 0,
+            pitch: 0,
+            rgba: self.rgba,
+            depth: None,
+            stencil: None,
+            turned,
+            four: four.map(|f| f.0),
+        };
+        match four {
+            Some(_) => {
+                let (pitch, lines) = tiles::depths(w, h);
+                canvas.pitch = pitch / 4;
+                canvas.color = room((pitch * lines) as usize)?;
             }
-            depth = Some(at);
-        }
-        let mut stencil = None;
-        if let Some(from) = &to.stencil {
-            let at = room((marks.0 * marks.1) as usize / 4)?;
-            for (xy, v) in places().zip(from.iter()) {
-                let n = mark_at(xy);
-                let word = &mut self.memory[at + n / 4];
-                let shift = n % 4 * 8;
-                *word = *word & !(255 << shift) | u32::from(*v) << shift;
+            // Off the start of a page, and lines apart.
+            None => {
+                canvas.pitch = w + 12;
+                canvas.color = room((canvas.pitch * h) as usize + 4)? + 4;
             }
-            stencil = Some(at);
         }
+        let bytes = |(pitch, lines): (u32, u32)| (pitch * lines) as usize / 4;
+        if to.depth.is_some() {
+            canvas.depth = Some(room(bytes(canvas.depths()))?);
+        }
+        if to.stencil.is_some() {
+            canvas.stencil = Some(room(bytes(canvas.stencils()))?);
+        }
+        self.put(&canvas, to);
         let vertices = words(d.vertices);
         let first = match d.indices {
             Indices::None { first } => first as usize * p.stride as usize / 4,
@@ -704,14 +811,18 @@ impl Renderer for Near<'_> {
             let t = d.textures.iter().find(|t| t.0 == *binding);
             let t = t.ok_or("a texture that was not given")?.1;
             let (pitch, lines) = tiles::depths(t.width, t.height);
-            let words = match t.look.depth {
+            let tiled = self.tiled && t.levels == 1 && !t.cube && !t.look.depth;
+            let words = match t.look.depth || tiled {
                 true => (pitch * lines) as usize / 4,
                 false => Stored::new(&t, 0).words(),
             };
-            let stored = Stored::new(&t, room(words)?);
+            let stored = Stored {
+                tiled,
+                ..Stored::new(&t, room(words)?)
+            };
             for y in 0..t.layout().lines() {
                 for x in 0..t.layout().wide() {
-                    let at = match t.look.depth {
+                    let at = match t.look.depth || tiled {
                         true => tiles::depth_at(x, y, pitch, turned),
                         false => (y * stored.pitch() + x) as usize,
                     };
@@ -729,20 +840,12 @@ impl Renderer for Near<'_> {
             };
             p.buffers.iter().map(|b| words(one(b))).collect()
         });
-        let mut letter = Letter::new(Canvas {
-            width: w,
-            height: h,
-            color,
-            pitch,
-            rgba: self.rgba,
-            depth,
-            stencil,
-            turned,
-        });
+        let mut letter = Letter::new(canvas);
         letter.add(&Work {
             state: p.state,
             live: d.live,
             topology: d.topology,
+            cover,
             part,
             programs: [&p.vertex_words, &p.pixel_words],
             links: p.links.clone(),
@@ -765,25 +868,54 @@ impl Renderer for Near<'_> {
         if heard.done != 1 {
             return Err("a draw that was refused");
         }
-        for (xy, line) in places().zip((0..h).flat_map(|y| {
-            let from = (y * to.pitch) as usize;
-            from..from + w as usize
-        })) {
-            let v = self.memory[color + at(xy)];
-            to.color[line] = if self.rgba { other(v) } else { v };
-        }
-        if let (Some(at), Some(all)) = (depth, &mut to.depth) {
-            for (xy, v) in places().zip(all.iter_mut()) {
-                *v = f32::from_bits(self.memory[at + depth_at(xy)]);
-            }
-        }
-        if let (Some(at), Some(all)) = (stencil, &mut to.stencil) {
-            for (xy, v) in places().zip(all.iter_mut()) {
-                let n = mark_at(xy);
-                *v = (self.memory[at + n / 4] >> (n % 4 * 8)) as u8;
-            }
-        }
+        lines_of(self.memory, &canvas, to);
         Ok(Drawn::default())
+    }
+    fn put(&mut self, c: &Canvas, from: &Target) {
+        into_place(self.memory, c, from);
+    }
+}
+
+/// Pixels of a canvas' samples, one sample after the other: across, down,
+/// which sample, and which number that is, line by line.
+fn places(c: &Canvas) -> impl Iterator<Item = ((u32, u32, u32), usize)> {
+    let (w, h, samples) = (c.width, c.height, c.samples());
+    let all = (0..samples).flat_map(move |s| (0..h).map(move |y| (s, y)));
+    all.flat_map(move |(s, y)| (0..w).map(move |x| (x, y, s)))
+        .zip(0..)
+}
+/// Out of the memory, into pictures that have a line after the other and a
+/// sample after the other.
+pub fn lines_of(memory: &[u32], c: &Canvas, to: &mut Target) {
+    let swap = |v| if c.rgba { other(v) } else { v };
+    let (pitch, lines) = (to.pitch as usize, c.height);
+    for ((x, y, s), n) in places(c) {
+        let line = (s * lines + y) as usize;
+        to.color[line * pitch + x as usize] = swap(memory[c.color_at(x, y, s)]);
+        if let (Some(at), Some(all)) = (c.depth, &mut to.depth) {
+            all[n] = f32::from_bits(memory[at + c.depth_at(x, y, s)]);
+        }
+        if let (Some(at), Some(all)) = (c.stencil, &mut to.stencil) {
+            let byte = c.stencil_at(x, y, s);
+            all[n] = (memory[at + byte / 4] >> (byte % 4 * 8)) as u8;
+        }
+    }
+}
+/// And back.
+pub fn into_place(memory: &mut [u32], c: &Canvas, from: &Target) {
+    let swap = |v| if c.rgba { other(v) } else { v };
+    let (pitch, lines) = (from.pitch as usize, c.height);
+    for ((x, y, s), n) in places(c) {
+        let line = (s * lines + y) as usize;
+        memory[c.color_at(x, y, s)] = swap(from.color[line * pitch + x as usize]);
+        if let (Some(at), Some(all)) = (c.depth, &from.depth) {
+            memory[at + c.depth_at(x, y, s)] = all[n].to_bits();
+        }
+        if let (Some(at), Some(all)) = (c.stencil, &from.stencil) {
+            let byte = c.stencil_at(x, y, s);
+            let (word, shift) = (&mut memory[at + byte / 4], byte % 4 * 8);
+            *word = *word & !(255 << shift) | u32::from(all[n]) << shift;
+        }
     }
 }
 
@@ -795,6 +927,12 @@ pub struct StandIn {
     turned: bool,
     /// It does no more draws of an order than this.
     pub most: usize,
+    /// Nor one with more corners than this.
+    pub longest: u32,
+    /// Asked after each draw: the rest of the order is for another time.
+    pub late: Option<Box<dyn FnMut() -> bool + Send>>,
+    /// What it says of four samples.
+    pub four: Option<u8>,
 }
 impl Default for StandIn {
     fn default() -> Self {
@@ -809,6 +947,9 @@ impl StandIn {
             known: Vec::new(),
             turned,
             most: usize::MAX,
+            longest: u32::MAX,
+            late: None,
+            four: Some(0),
         }
     }
 
@@ -824,6 +965,7 @@ impl StandIn {
         let answer = reply(
             done,
             self.turned,
+            self.four,
             Self::MOST_PIXELS,
             why.err().unwrap_or(""),
         );
@@ -850,66 +992,47 @@ impl StandIn {
         all: &[Work],
         done: &mut usize,
     ) -> Result<(), &'static str> {
-        let (w, h) = (c.width, c.height);
-        let turned = self.turned;
-        if c.turned != turned {
+        if c.turned != self.turned || c.four.is_some() && c.four != self.four {
             return Err("depths that lie another way");
         }
-        let places = || (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
-        let color_at = |(x, y): (u32, u32)| c.color + (y * c.pitch + x) as usize;
-        let swap = |v| if c.rgba { other(v) } else { v };
-        let (deep, marks) = (tiles::depths(w, h).0, tiles::stencils(w, h).0);
-        let depth_at = |at: usize, (x, y)| at + tiles::depth_at(x, y, deep, turned);
-        let mark_at = |at: usize, (x, y)| {
-            let n = tiles::stencil_at(x, y, marks, turned);
-            (at + n / 4, n % 4 * 8)
+        let each = (c.width * c.height * c.samples()) as usize;
+        let mut color = alloc::vec![0; each];
+        let mut depth = c.depth.map(|_| alloc::vec![0.0; each]);
+        let mut stencil = c.stencil.map(|_| alloc::vec![0; each]);
+        let mut to = Target {
+            width: c.width,
+            height: c.height,
+            pitch: c.width,
+            color: &mut color,
+            depth: depth.as_deref_mut(),
+            stencil: stencil.as_deref_mut(),
         };
-        let mut color: Vec<u32> = places().map(|p| swap(memory[color_at(p)])).collect();
-        let mut depth = c.depth.map(|at| -> Vec<f32> {
-            let one = |p| f32::from_bits(memory[depth_at(at, p)]);
-            places().map(one).collect()
-        });
-        let mut stencil = c.stencil.map(|at| -> Vec<u8> {
-            let one = |p| {
-                let (word, shift) = mark_at(at, p);
-                (memory[word] >> shift) as u8
-            };
-            places().map(one).collect()
-        });
+        lines_of(memory, c, &mut to);
         let mut why = Ok(());
         for one in all.iter().take(self.most) {
-            let mut to = Target {
-                width: w,
-                height: h,
-                pitch: w,
-                color: &mut color,
-                depth: depth.as_deref_mut(),
-                stencil: stencil.as_deref_mut(),
-            };
-            why = self.one(memory, one, &mut to);
+            why = self.one(memory, one, &mut to, c.four.is_some());
             if why.is_err() {
                 break;
             }
             *done += 1;
-        }
-        for (p, v) in places().zip(color) {
-            memory[color_at(p)] = swap(v);
-        }
-        if let (Some(at), Some(all)) = (c.depth, depth) {
-            for (p, v) in places().zip(all) {
-                memory[depth_at(at, p)] = v.to_bits();
+            if self.late.as_mut().is_some_and(|late| late()) {
+                break;
             }
         }
-        if let (Some(at), Some(all)) = (c.stencil, stencil) {
-            for (p, v) in places().zip(all) {
-                let (word, shift) = mark_at(at, p);
-                memory[word] = memory[word] & !(255 << shift) | u32::from(v) << shift;
-            }
-        }
+        into_place(memory, c, &to);
         why
     }
 
-    fn one(&mut self, memory: &[u32], w: &Work, to: &mut Target) -> Result<(), &'static str> {
+    fn one(
+        &mut self,
+        memory: &[u32],
+        w: &Work,
+        to: &mut Target,
+        several: bool,
+    ) -> Result<(), &'static str> {
+        if w.count > self.longest {
+            return Err("this many corners");
+        }
         let orders: Vec<[u8; 4]> = w.textures.iter().map(|t| t.1).collect();
         let vertex = self.program(w.programs[0], Stage::Vertex)?;
         let pixel = self.program(w.programs[1], Stage::Fragment)?;
@@ -941,7 +1064,7 @@ impl StandIn {
             .textures
             .iter()
             .map(|(t, _)| {
-                if !t.look.depth {
+                if !t.look.depth && !t.tiled {
                     return Vec::new();
                 }
                 let pitch = tiles::depths(t.width, t.height).0;
@@ -953,7 +1076,7 @@ impl StandIn {
         let textures = w.textures.iter().zip(&texels).zip(&pixel.textures);
         let textures: Vec<(u32, Texture)> = textures
             .map(|(((t, _), own), binding)| {
-                let (pitch, texels) = match t.look.depth {
+                let (pitch, texels) = match t.look.depth || t.tiled {
                     true => (t.width, &own[..]),
                     false => (t.pitch(), &memory[t.at..t.at + t.words()]),
                 };
@@ -993,7 +1116,11 @@ impl StandIn {
             scissor: Some((a as i32, c as i32, b - a + 1, d - c + 1)),
             live: w.live,
         };
-        Reference.draw(&pipeline, &draw, to).map(|_| ())
+        match several {
+            true => four(&pipeline, &draw, to, w.cover),
+            false => Reference.draw(&pipeline, &draw, to),
+        }
+        .map(|_| ())
     }
 }
 
@@ -1066,6 +1193,18 @@ mod tests {
             depth: Some(20 * PAGE),
             stencil: Some(40 * PAGE),
             turned: true,
+            four: None,
+        }
+    }
+    /// The same with four samples a pixel.
+    fn canvas_of_four(order: u8) -> Canvas {
+        Canvas {
+            color: 2 * PAGE,
+            pitch: 128,
+            depth: Some(34 * PAGE),
+            stencil: Some(62 * PAGE),
+            four: Some(order),
+            ..canvas()
         }
     }
 
@@ -1075,7 +1214,11 @@ mod tests {
         let programs = [vec![1u32, 2, 3], vec![4, 5], vec![6; 90]];
         let numbers: Vec<u32> = (0..300).collect();
         for round in 0..300 {
-            let mut letter = Letter::new(canvas());
+            let own = match round % 2 {
+                0 => canvas(),
+                _ => canvas_of_four(l.below(4) as u8),
+            };
+            let mut letter = Letter::new(own);
             let mut all = Vec::new();
             for _ in 0..1 + l.below(5) {
                 let (state, live, topology) = any_state(&mut l);
@@ -1088,14 +1231,22 @@ mod tests {
                     width: 30,
                     height: 20,
                     look,
-                    at: 60 * PAGE,
+                    at: 70 * PAGE,
                     levels: 1,
                     cube: false,
+                    tiled: round % 5 == 0,
                 };
+                let cover = Cover {
+                    mask: l.below(16) as u8,
+                    by_opacity: l.below(2) == 1,
+                    opaque: l.below(2) == 1,
+                };
+                let cover = own.four.map_or(Cover::default(), |_| cover);
                 all.push(Work {
                     state,
                     live,
                     topology,
+                    cover,
                     part: Part {
                         view: (3, 4, 50, 40),
                         columns: [3, 52],
@@ -1112,8 +1263,8 @@ mod tests {
                         };
                         l.below(3)
                     ],
-                    vertices: (70 * PAGE + 7, 8 * 64),
-                    order: (l.below(2) == 1).then_some(80 * PAGE + 1),
+                    vertices: (80 * PAGE + 7, 8 * 64),
+                    order: (l.below(2) == 1).then_some(85 * PAGE + 1),
                     count,
                     textures: vec![(texture, [2, 4, 0, 5]); l.below(4)],
                     uniforms: [
@@ -1125,7 +1276,7 @@ mod tests {
             }
             let words: Vec<u32> = letter.words().collect();
             let (c, got) = read(&words, 100 * PAGE).unwrap().unwrap();
-            assert_eq!((c, letter.count()), (canvas(), all.len()));
+            assert_eq!((c, letter.count()), (own, all.len()));
             assert_eq!(std::format!("{got:?}"), std::format!("{all:?}"));
             // Cut short, or with a word changed: refused or read, no more.
             assert!(read(&words[..words.len() - 1], 100 * PAGE).is_err());
@@ -1140,7 +1291,17 @@ mod tests {
                 let Ok(Some((c, all))) = read(&odd, 100 * PAGE) else {
                     continue;
                 };
-                assert!(c.color + (c.pitch * (c.height - 1) + c.width) as usize <= 100 * PAGE);
+                let last = [c.width - 1, c.height - 1, c.samples() - 1];
+                assert!(c.color_at(last[0], last[1], last[2]) < 100 * PAGE);
+                if let Some(at) = c.depth {
+                    assert!(at + c.depth_at(last[0], last[1], last[2]) < 100 * PAGE);
+                }
+                if let Some(at) = c.stencil {
+                    let byte = c.stencil_at(last[0], last[1], last[2]);
+                    assert!(at + byte / 4 < 100 * PAGE);
+                }
+                let plain = c.four.is_some() || all.iter().all(|w| w.cover == Cover::default());
+                assert!(plain);
                 for w in all {
                     assert!(w.vertices.0 + w.vertices.1 <= 100 * PAGE);
                     let end = w.order.map_or(0, |at| at + w.count as usize);
@@ -1152,16 +1313,21 @@ mod tests {
 
     #[test]
     fn an_answer_is_heard_as_it_was_said() {
-        let r = hear(&reply(7, true, 1 << 21, "a reason")).unwrap();
+        for four in [None, Some(0), Some(3)] {
+            let r = hear(&reply(7, false, four, 1, "")).unwrap();
+            assert_eq!((r.turned, r.four), (false, four));
+        }
+        let r = hear(&reply(7, true, Some(2), 1 << 21, "a reason")).unwrap();
         let want = Reply {
             done: 7,
             turned: true,
+            four: Some(2),
             most_pixels: 1 << 21,
             why: "a reason".into(),
         };
         assert_eq!(r, want);
         assert_eq!(hear(&[0; REPLY]), None);
-        let long = reply(1, false, 1, &"a".repeat(200));
+        let long = reply(1, false, None, 1, &"a".repeat(200));
         assert_eq!(hear(&long).unwrap().why.len(), 48);
         assert!(matches!(read(&greeting(), 5000), Ok(None)));
     }

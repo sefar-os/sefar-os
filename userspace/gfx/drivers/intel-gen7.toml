@@ -7,7 +7,7 @@
 id = "org.sefar.driver.intel-gen7"
 name = "Intel HD Graphics 4000"
 name_ar = "Intel HD Graphics 4000"
-version = "0.17.0"
+version = "0.18.0"
 developer = "Sefar OS"
 kind = "display-driver"
 devices = ["8086:0166"]

@@ -692,6 +692,8 @@ pub fn on_sci() {
             }
         }
     }
+    drop(events);
+    crate::power::signal_work();
 }
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -767,12 +769,13 @@ pub fn take_gpes() -> Vec<u16> {
 /// A press of a control-method button (its `Notify (PWRB, 0x80)`).
 pub fn press() {
     PRESSED.store(true, Ordering::SeqCst);
+    crate::power::signal_work();
 }
 
 /// A press as if from the hardware (kernel tests: delivery to a desktop).
 #[cfg(feature = "ktest")]
 pub fn simulate_press() {
-    PRESSED.store(true, core::sync::atomic::Ordering::SeqCst);
+    press();
 }
 
 /// Was the button pressed since the last call?

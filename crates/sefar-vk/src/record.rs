@@ -115,6 +115,12 @@ pub enum Cmd {
         parts: Vec<ImageBlit>,
         linear: bool,
     },
+    /// Four samples a pixel become one.
+    Resolve {
+        from: u64,
+        to: u64,
+        parts: Vec<ImageResolve>,
+    },
     Event(u64, bool),
     BeginQuery(u64, u32),
     EndQuery(u64, u32),

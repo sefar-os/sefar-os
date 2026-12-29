@@ -15,8 +15,8 @@
 //!   private mappings get it copy-on-write, and `mprotect`/`madvise` give a
 //!   process its own frame first (`pmm::is_shared`).
 //! - A page read while its file changes is not kept (`GEN`).
-//! - Frames only the cache holds are given back when memory runs short
-//!   (`shrink`) and when the cache passes its limit.
+//! - At its limit the cache keeps a new page only in place of one nobody
+//!   maps (`sweep`), found by looking at a few pages each time.
 
 use super::{PAGE_SIZE, phys_to_virt, pmm};
 use crate::sync::SpinLock;
@@ -29,11 +29,18 @@ struct Cache {
     pages: BTreeMap<Key, u64>,
     /// Inode -> changes seen (bumped by `invalidate`).
     stamp: BTreeMap<u64, u64>,
+    /// Where `sweep` goes on.
+    hand: Key,
 }
+
+/// Pages `sweep` looks at for each new page. Looking at all of them cost
+/// minutes for a large file whose pages were all in use.
+const LOOK: usize = 8;
 
 static CACHE: SpinLock<Cache> = SpinLock::new(Cache {
     pages: BTreeMap::new(),
     stamp: BTreeMap::new(),
+    hand: (0, 0, 0),
 });
 
 /// Pages found in the cache, and pages read into it.
@@ -69,11 +76,6 @@ pub fn generation(ino: u64) -> u64 {
     CACHE.lock().stamp.get(&ino).copied().unwrap_or(0)
 }
 
-/// Is page `page` of (`dev`, `ino`) cached?
-pub fn has(dev: u64, ino: u64, page: u64) -> bool {
-    CACHE.lock().pages.contains_key(&(ino, dev, page))
-}
-
 /// The cached frame of page `page` of (`dev`, `ino`), with one more share
 /// taken for the caller's mapping.
 pub fn get(dev: u64, ino: u64, page: u64) -> Option<u64> {
@@ -100,34 +102,42 @@ pub fn insert(dev: u64, ino: u64, page: u64, stamp: u64, fresh: u64) -> u64 {
         pmm::free_frame(fresh);
         return f;
     }
+    let mut dropped = [None; LOOK];
+    if c.pages.len() >= limit() {
+        c.sweep(&mut dropped);
+        if dropped[0].is_none() {
+            return fresh; // full, and what was looked at is in use
+        }
+    }
     c.pages.insert((ino, dev, page), fresh);
     pmm::share(fresh); // the caller's mapping; the cache keeps the first
-    let over = c.pages.len() > limit();
     drop(c);
-    if over {
-        shrink(64);
+    // Outside the cache lock: `free_frame` may take the heap.
+    for f in dropped.into_iter().flatten() {
+        pmm::free_frame(f);
     }
     fresh
 }
 
-/// Give back up to `n` frames that only the cache holds. Returns how many.
-pub fn shrink(n: usize) -> usize {
-    let dropped: alloc::vec::Vec<u64> = {
-        let mut c = CACHE.lock();
-        let idle: alloc::vec::Vec<Key> = c
-            .pages
-            .iter()
-            .filter(|(_, f)| !pmm::is_shared(**f))
-            .take(n)
-            .map(|(k, _)| *k)
-            .collect();
-        idle.iter().filter_map(|k| c.pages.remove(k)).collect()
-    };
-    let k = dropped.len();
-    for f in dropped {
-        pmm::free_frame(f);
+impl Cache {
+    /// Look at the next `LOOK` pages, going round, and take out those only
+    /// the cache holds: their frames, for the caller to free, come first in
+    /// `out`.
+    fn sweep(&mut self, out: &mut [Option<u64>; LOOK]) {
+        let mut found = 0;
+        for _ in 0..LOOK {
+            let next = self.pages.range(self.hand..).next();
+            let Some((&key, &frame)) = next.or_else(|| self.pages.iter().next()) else {
+                return;
+            };
+            self.hand = (key.0, key.1, key.2 + 1);
+            if !pmm::is_shared(frame) {
+                self.pages.remove(&key);
+                out[found] = Some(frame);
+                found += 1;
+            }
+        }
     }
-    k
 }
 
 /// Pages held, for `/proc/sefar-perf`.

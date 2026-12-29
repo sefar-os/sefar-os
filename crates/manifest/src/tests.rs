@@ -262,3 +262,32 @@ fn display_driver_kind_and_devices() {
         Problem::BadDevice
     );
 }
+
+#[test]
+fn the_files_an_app_opens() {
+    assert!(parse(GOOD).unwrap().opens().is_empty());
+    let with = |v: &str| std::format!("{GOOD}opens = {v}\n");
+    let two = with("[\"xlsx\", \"csv\",]");
+    assert_eq!(parse(&two).unwrap().opens(), ["xlsx", "csv"]);
+    for bad in [
+        "",
+        "XLSX",
+        ".csv",
+        "a b",
+        "ninechars",
+        "sr",
+        "miux",
+        "update",
+    ] {
+        let t = with(&std::format!("[\"{bad}\"]"));
+        assert_eq!(problem(&t), (9, Problem::BadExtension), "{bad}");
+    }
+    let nine = "\"a\",".repeat(MAX_OPENS + 1);
+    assert_eq!(
+        problem(&with(&std::format!("[{nine}]"))),
+        (9, Problem::BadExtension)
+    );
+    assert_eq!(problem(&with("\"csv\"")), (9, Problem::NotList));
+    let driver = with("[\"csv\"]") + "kind = \"display-driver\"\ndevices = [\"1234:1111\"]\n";
+    assert_eq!(problem(&driver), (9, Problem::OpensKind));
+}

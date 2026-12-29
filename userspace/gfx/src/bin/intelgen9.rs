@@ -12,8 +12,14 @@
 //!   (`gen9/screen.rs`).
 //! - Where the kernel can hold the card to its own memory (VT-d) it tests
 //!   the card's engines and offers copies (`gen9/copy.rs`), tints
-//!   (`gen9/draw.rs`) and the display's own pointer (`gen9/pointer.rs`). Otherwise the desktop draws
-//!   by itself, as with any plain picture.
+//!   (`gen9/draw.rs`) and the display's own pointer (`gen9/pointer.rs`).
+//!   Otherwise the desktop draws by itself, as with any plain picture.
+//! - It tests private address tables (`gen9/private.rs`,
+//!   docs/hp-3d-webgl-plan.md). If they work it draws pictures with programs
+//!   of its own and compares them, then for programs that ask: each has
+//!   tables that lead to its own memory and nowhere else.
+//! - Before each step the card never took before, and after it, a line goes
+//!   into the system's audit log on the disk ([`Journal`]).
 //!
 //! The register offsets and fields come from Intel's public Kaby Lake
 //! documentation (Intel Open Source Graphics PRM, January 2017). Comet Lake
@@ -23,16 +29,23 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
-use alloc::{string::String, vec::Vec};
+use alloc::{rc::Rc, string::String, vec::Vec};
 use gen9::{
     Io, Rect,
-    copy::{self, Engine, Surface},
+    copy::{
+        self, Engine, Surface,
+        card::{
+            apps::{self, No},
+            three,
+        },
+    },
+    journal::{Journal, Paper},
     pointer,
     screen::Screen,
 };
 use libsefar::{
     self as os, entry, eprintln,
-    gpu::card::{self, Done, Frame, Picture},
+    gpu::card::{self, Done, Frame, Picture, Refusal},
     gpu::driver::{Dma, Memory, provider::Job},
     gpu::v2,
 };
@@ -345,15 +358,53 @@ fn read_edid(card: &Card, output: Option<(char, u32)>) {
     eprintln!("intel-gen9: no EDID answered on any pin pair");
 }
 
+/// As the package says.
+fn version() -> &'static str {
+    include_str!("../../drivers/intel-gen9.toml")
+        .split_once("\nversion = \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map_or("?", |(v, _)| v)
+}
+
+/// The console, and the system's audit log. Its partition is written through
+/// (FAT32), so a computer that stops leaves the last line; seen in QEMU,
+/// 2026-12-27.
+struct Log {
+    ticks_per_us: u64,
+}
+impl Paper for Log {
+    fn show(&self, line: &str) {
+        eprintln!("intel-gen9: {}", line);
+    }
+    fn put(&self, line: &str) -> u64 {
+        let from = ticks();
+        os::audit(&alloc::format!("intel-gen9: {line}"));
+        ticks().wrapping_sub(from) / self.ticks_per_us
+    }
+}
+
+/// The desktop's banks, and those of programs.
+const BANKS: usize = apps::FIRST_BANK + apps::MOST;
+
 /// What `gen9` sees of the card: its registers, the pages the kernel gave
-/// for the blitter, and the banks of the picture.
+/// for the engines, and the banks of the picture.
 struct Bus {
     regs: u64,
     regs_size: u64,
     memory: Memory,
-    /// This driver's addresses of the banks, while there are any.
-    banks: [u64; copy::BANKS],
+    /// More pages, while the tests with programs run.
+    pictures: Option<Memory>,
+    /// For programs that draw: their address tables, the work, the depths.
+    spaces: Option<Memory>,
+    work: Option<Memory>,
+    depths: Option<Memory>,
+    dma: Option<Dma>,
+    /// This driver's addresses of the banks, while there are any, and how
+    /// long they are.
+    banks: [u64; BANKS],
+    room: [u64; BANKS],
     ticks_per_us: u64,
+    journal: Rc<Journal<Log>>,
 }
 
 /// The address table starts 8 MiB into BAR 0 (volume 5, GTTMMADR).
@@ -380,8 +431,31 @@ fn ticks() -> u64 {
 
 impl Bus {
     fn word(&self, page: usize, word: usize) -> *mut u32 {
-        assert!(self.memory.at != 0 && page < copy::PAGES && word < 1024);
-        (self.memory.at + (page * 4096 + word * 4) as u64) as *mut u32
+        let (first, memory) = match page {
+            apps::DEPTHS.. => (apps::DEPTHS, &self.depths),
+            apps::WORK.. => (apps::WORK, &self.work),
+            apps::SPACES.. => (apps::SPACES, &self.spaces),
+            copy::card::PAGES.. => (copy::card::PAGES, &self.pictures),
+            _ => (0, &Some(self.memory)),
+        };
+        let page = page - first;
+        let at = match memory {
+            Some(m) if (page as u64 + 1) * 4096 <= m.bytes => m.at,
+            _ => panic!("no such page"),
+        };
+        assert!(word < 1024);
+        (at + (page * 4096 + word * 4) as u64) as *mut u32
+    }
+    fn bank_word(&self, bank: usize, word: usize) -> *mut u32 {
+        assert!((word as u64 + 1) * 4 <= self.room[bank]);
+        (self.banks[bank] + word as u64 * 4) as *mut u32
+    }
+    fn open_bank(&mut self, n: usize, at: u64, bytes: u64) {
+        (self.banks[n], self.room[n]) = (at, bytes);
+    }
+    /// The desktop's.
+    fn close_banks(&mut self) {
+        (0..copy::BANKS).for_each(|n| self.open_bank(n, 0, 0));
     }
     fn slot(&self, page: u32) -> *mut u64 {
         let at = TABLE + u64::from(page) * 8;
@@ -445,7 +519,30 @@ impl Io for Bus {
         fence();
     }
     fn say(&self, what: core::fmt::Arguments) {
-        eprintln!("intel-gen9: {}", what);
+        self.journal.say(what);
+    }
+    fn mark(&self, what: core::fmt::Arguments) {
+        self.journal.mark(what);
+    }
+    fn tell(&self, _: gen9::Step, what: core::fmt::Arguments) {
+        self.journal.say(what);
+    }
+    fn poke(&mut self, bank: usize, word: usize, v: u32) {
+        // SAFETY: a word of the bank (`bank_word` checks).
+        unsafe { self.bank_word(bank, word).write_volatile(v) }
+    }
+    fn peek(&self, bank: usize, word: usize) -> u32 {
+        // SAFETY: as in `poke`.
+        unsafe { self.bank_word(bank, word).read_volatile() }
+    }
+    fn depths(&mut self, pages: usize) -> Option<u32> {
+        // Once, for the largest: other programs' tables lead there too.
+        if self.depths.is_none() {
+            let most = apps::MOST_DEPTHS as u64 * 4096;
+            self.depths = self.dma?.alloc(most).ok();
+        }
+        self.depths.filter(|m| pages as u64 * 4096 <= m.bytes)?;
+        u32::try_from(self.depths?.card).ok()
     }
 }
 
@@ -466,8 +563,16 @@ fn tick_rate() -> Option<u64> {
 struct Blitter {
     engine: Engine,
     dma: Dma,
-    /// Jobs and microseconds of this picture: to the screen, from windows.
+    /// Jobs and microseconds of this picture: to the screen, from windows,
+    /// tints.
     spent: [(u64, u64); 3],
+    /// The display showed the pointer at the start.
+    pointer: bool,
+    /// A tint was asked for before.
+    tinted: bool,
+    /// A program's order, and whether there was one before.
+    order: Vec<u32>,
+    drew: bool,
 }
 
 impl Blitter {
@@ -497,6 +602,7 @@ impl Blitter {
             .alloc(copy::PAGES as u64 * 4096)
             .map_err(|_| "no memory for the engine")?;
         bus.memory = memory;
+        bus.dma = Some(dma);
         copy::pad(bus, &kept, at, len, memory.card);
         let mut engine = Engine::start(bus, memory.card)?;
         engine.draw_pointer(bus, |x, y| {
@@ -506,10 +612,57 @@ impl Blitter {
                 _ => 0,
             }
         });
+        // What came out is in the log, and in `takes_programs`.
+        if engine.try_private(bus)?.is_ok() {
+            try_3d(bus, &mut engine, &dma);
+            try_apps(bus, &mut engine, &dma);
+        }
+        if !engine.works() {
+            return Err("the blitter got stuck");
+        }
         Ok(Self {
             engine,
             dma,
             spent: [(0, 0); 3],
+            pointer: false,
+            tinted: false,
+            order: Vec::new(),
+            drew: false,
+        })
+    }
+
+    fn program(
+        &mut self,
+        bus: &mut Bus,
+        who: u64,
+        memory: Memory,
+        words: usize,
+    ) -> Result<(), Refusal> {
+        if !self.engine.takes_programs() {
+            return Err(Refusal::Never("the card draws for no programs"));
+        }
+        if words > sefar_3d::wire::MOST_WORDS || words as u64 > memory.bytes / 4 {
+            return Err(Refusal::This("an order this long"));
+        }
+        if self.engine.bank_of(who).is_none() {
+            let bank = self
+                .engine
+                .admit(bus, who, memory.card, memory.bytes)
+                .map_err(Refusal::Never)?;
+            bus.open_bank(bank, memory.at, memory.bytes);
+        }
+        // The program may change its words at any time: from here on only
+        // this copy counts.
+        self.order.clear();
+        let from = memory.at as *const u32;
+        // SAFETY: inside the program's memory, which stays mapped until
+        // `program_gone`.
+        self.order
+            .extend((0..words).map(|n| unsafe { from.add(n).read_volatile() }));
+        let done = self.engine.draw_order(bus, who, &self.order);
+        done.map_err(|no| match no {
+            No::This(why) => Refusal::This(why),
+            No::Never(why) => Refusal::Never(why),
         })
     }
 
@@ -521,9 +674,85 @@ impl Blitter {
                 .bank(f.generation, n as u64)
                 .map_err(|_| "the kernel gave no bank")?;
             self.engine.attach(bus, n, card, bytes)?;
-            bus.banks[n] = at;
+            bus.open_bank(n, at, bytes);
         }
         Ok(())
+    }
+}
+
+/// Let the card draw with programs, in memory of their own, each picture
+/// with one more thing it has not done before.
+fn try_3d(bus: &mut Bus, engine: &mut Engine, dma: &Dma) {
+    let pages = match dma.alloc(three::PAGES as u64 * 4096) {
+        Ok(m) => m,
+        Err(e) => return bus.mark(format_args!("3D not tried, no memory: {e}")),
+    };
+    bus.mark(format_args!(
+        "drawing with programs starts now, in {} KiB",
+        three::PAGES * 4
+    ));
+    bus.pictures = Some(pages);
+    let journal = bus.journal.clone();
+    let done = engine.try_3d(bus, pages.card, &mut |line| journal.step(line));
+    bus.mark(format_args!(
+        "drawing with programs: {}",
+        match done {
+            Ok(true) => "right",
+            Ok(false) => "not all is right",
+            Err(why) => why,
+        }
+    ));
+    // An engine that got stuck may still write there.
+    if engine.draws.is_ok()
+        && let Some(pages) = bus.pictures.take()
+    {
+        dma.free(pages);
+    }
+}
+
+/// Draw for two pretended programs the way real ones will have it. Only if
+/// that is right does the card draw for programs.
+fn try_apps(bus: &mut Bus, engine: &mut Engine, dma: &Dma) {
+    if !engine.may_try_apps() {
+        return bus.mark(format_args!(
+            "programs: not tried, not all they need was right"
+        ));
+    }
+    bus.mark(format_args!("drawing for pretended programs starts now"));
+    let pages = |n: usize| dma.alloc(n as u64 * 4096).ok();
+    (bus.spaces, bus.work) = (pages(apps::SPACES_PAGES), pages(apps::WORK_PAGES));
+    let tests = apps::TEST_BYTES.map(|bytes| dma.alloc(bytes).ok());
+    let mut done = Err("no memory");
+    if let (Some(spaces), Some(work), [Some(a), Some(b), Some(c)]) = (bus.spaces, bus.work, tests) {
+        let open = |bus: &mut Bus, bank, which: usize| {
+            let m: Memory = [a, b, c][which];
+            bus.open_bank(bank, m.at, m.bytes);
+        };
+        let journal = bus.journal.clone();
+        done = engine.try_apps(
+            bus,
+            [spaces.card, work.card],
+            [a.card, b.card, c.card],
+            open,
+            &mut |line| journal.step(line),
+        );
+    }
+    bus.mark(format_args!(
+        "programs: {}",
+        match done {
+            Ok(true) => "the card draws for them",
+            Ok(false) => "the CPU draws for them",
+            Err(why) => why,
+        }
+    ));
+    (apps::FIRST_BANK..BANKS).for_each(|n| bus.open_bank(n, 0, 0));
+    // An engine that got stuck may still write there.
+    if engine.works() && engine.draws.is_ok() {
+        tests.into_iter().flatten().for_each(|m| dma.free(m));
+        if !engine.takes_programs() {
+            let given = [bus.spaces.take(), bus.work.take(), bus.depths.take()];
+            given.into_iter().flatten().for_each(|m| dma.free(m));
+        }
     }
 }
 
@@ -548,6 +777,22 @@ impl Uhd630 {
             height: s.size.1,
             pitch: s.pitch.into(),
         }
+    }
+
+    /// Show the pointer once in the middle, before the desktop asks for it.
+    fn try_pointer(&mut self) {
+        let (w, h) = self.screen.size;
+        let Some(b) = &mut self.blitter else {
+            return;
+        };
+        self.bus.mark(format_args!("the pointer: it is shown now"));
+        let done = pointer::show(&mut self.bus, self.screen.pipe, w / 2, h / 2);
+        pointer::hide(&mut self.bus);
+        b.pointer = done.is_ok();
+        self.bus.mark(format_args!(
+            "the pointer: {}",
+            done.err().unwrap_or("right")
+        ));
     }
 
     /// Change the size. The new picture starts black.
@@ -599,7 +844,8 @@ impl card::Card for Uhd630 {
         let offer = match &self.blitter {
             Some(b) if surface(p).is_some() => {
                 let tint = if b.engine.draws.is_ok() { v2::TINT } else { 0 };
-                v2::SCENE | v2::LAYER | v2::CURSOR | tint
+                let pointer = if b.pointer { v2::CURSOR } else { 0 };
+                v2::SCENE | v2::LAYER | pointer | tint
             }
             _ => 0,
         };
@@ -611,7 +857,7 @@ impl card::Card for Uhd630 {
         let done = b.attach(&mut self.bus, f);
         if done.is_err() {
             b.engine.detach(&mut self.bus);
-            self.bus.banks = [0; copy::BANKS];
+            self.bus.close_banks();
         }
         done
     }
@@ -620,33 +866,87 @@ impl card::Card for Uhd630 {
         if self.blitter.is_none() {
             return Err("no pointer");
         }
-        pointer::show(&mut self.bus, self.screen.pipe, x, y)
+        let done = pointer::show(&mut self.bus, self.screen.pipe, x, y);
+        if let Err(why) = done {
+            self.bus.mark(format_args!("the pointer is off: {why}"));
+        }
+        done
     }
 
     fn detach(&mut self) {
         pointer::hide(&mut self.bus);
         if let Some(b) = &mut self.blitter {
             b.engine.detach(&mut self.bus);
-            self.bus.banks = [0; copy::BANKS];
+            self.bus.close_banks();
             let each = |(n, us): (u64, u64)| us.checked_div(n).unwrap_or(0);
             let [screen, layer, tint] = core::mem::take(&mut b.spent);
-            eprintln!(
-                "intel-gen9: {} copies to the screen ({} us each), {} from windows ({} us), \
-                 {} tints ({} us)",
+            self.bus.mark(format_args!(
+                "{} copies to the screen ({} us each), {} from windows ({} us), {} tints ({} us)",
                 screen.0,
                 each(screen),
                 layer.0,
                 each(layer),
                 tint.0,
                 each(tint)
-            );
+            ));
+            let programs = core::mem::take(&mut b.engine.spent)[3];
+            if programs.jobs != 0 {
+                self.bus.mark(format_args!("for programs: {programs}"));
+            }
         }
+    }
+
+    fn takes_programs(&self) -> bool {
+        let b = self.blitter.as_ref();
+        b.is_some_and(|b| b.engine.takes_programs())
+    }
+
+    fn program(&mut self, who: u64, memory: Memory, words: usize) -> Result<(), Refusal> {
+        let b = self.blitter.as_mut().ok_or(Refusal::Never("no engine"))?;
+        let bus = &mut self.bus;
+        let first = !core::mem::replace(&mut b.drew, true);
+        if first {
+            bus.mark(format_args!("the first order of a program begins"));
+        }
+        let done = b.program(bus, who, memory, words);
+        match &done {
+            Err(Refusal::Never(why)) => bus.mark(format_args!(
+                "program {who} is told to draw by itself ({why}); others may ask: {}",
+                b.engine.takes_programs()
+            )),
+            _ if first => bus.mark(format_args!(
+                "the first order of a program: {}",
+                match &done {
+                    Err(Refusal::This(why)) => why,
+                    _ => "right",
+                }
+            )),
+            _ => {}
+        }
+        done
+    }
+
+    fn program_gone(&mut self, who: u64) {
+        if let Some(b) = &mut self.blitter
+            && let Some(bank) = b.engine.bank_of(who)
+        {
+            b.engine.dismiss(&mut self.bus, who);
+            self.bus.open_bank(bank, 0, 0);
+        }
+    }
+
+    fn worked_us(&self) -> Option<u64> {
+        self.blitter.as_ref().map(|b| b.engine.worked)
     }
 
     fn run(&mut self, job: &Job, f: &Frame) -> Done {
         let to = surface(&f.picture).ok_or("picture too large")?;
         let b = self.blitter.as_mut().ok_or("no engine")?;
         let bus = &mut self.bus;
+        let first = matches!(job, Job::Blend { .. }) && !core::mem::replace(&mut b.tinted, true);
+        if first {
+            bus.mark(format_args!("the desktop's first tint begins"));
+        }
         let start = bus.now();
         let (kind, done) = match *job {
             Job::Present { x, y, w, h } => (0, b.engine.present(bus, to, Rect { x, y, w, h })),
@@ -667,8 +967,16 @@ impl card::Card for Uhd630 {
             // Page tiles are not offered.
             Job::Fill { .. } => return Err("not offered"),
         };
+        let us = bus.now().wrapping_sub(start);
         b.spent[kind].0 += 1;
-        b.spent[kind].1 += bus.now().wrapping_sub(start);
+        b.spent[kind].1 += us;
+        if first || done.is_err() {
+            let what = ["the scene", "a layer", "a tint"][kind];
+            bus.mark(format_args!(
+                "{what}: {} after {us} us",
+                done.err().unwrap_or("right")
+            ));
+        }
         done
     }
 }
@@ -708,6 +1016,7 @@ fn main(_args: &[&str]) -> i32 {
         return 1;
     }
     let rate = tick_rate();
+    let ticks_per_us = rate.unwrap_or(1000);
     let mut bus = Bus {
         regs,
         regs_size,
@@ -716,9 +1025,26 @@ fn main(_args: &[&str]) -> i32 {
             card: 0,
             bytes: 0,
         },
-        banks: [0; copy::BANKS],
-        ticks_per_us: rate.unwrap_or(1000),
+        pictures: None,
+        spaces: None,
+        work: None,
+        depths: None,
+        dma: None,
+        banks: [0; BANKS],
+        room: [0; BANKS],
+        ticks_per_us,
+        journal: Rc::new(Journal::new(Log { ticks_per_us })),
     };
+    let from = bus.now();
+    bus.mark(format_args!(
+        "driver {} starts on 8086:{:04x}",
+        version(),
+        DEVICE
+    ));
+    bus.mark(format_args!(
+        "that line took {} us to reach the disk",
+        bus.now().wrapping_sub(from)
+    ));
 
     // Before anything else looks at the screen: a pointer of an earlier run
     // of this driver, whose memory is gone.
@@ -781,14 +1107,25 @@ fn main(_args: &[&str]) -> i32 {
     };
     match engine {
         Ok(b) => {
-            eprintln!(
-                "intel-gen9: engine ready: copy test passed; drawing: {}",
+            card.bus.mark(format_args!(
+                "engine ready: copy test passed; drawing: {}",
                 b.engine.draws.err().unwrap_or("test passed")
-            );
+            ));
             card.blitter = Some(b);
+            card.try_pointer();
         }
-        Err(why) => eprintln!("intel-gen9: the CPU draws: {}", why),
+        Err(why) => card.bus.mark(format_args!("the CPU draws: {why}")),
     }
+    let took = card.bus.now().wrapping_sub(from) / 1000;
+    card.bus.mark(format_args!(
+        "the desktop may draw; all of this took {took} ms, the log {} ms of it",
+        card.bus.journal.waited.get() / 1000
+    ));
+    card.bus.journal.later();
     let first = card.picture();
-    card::serve(&mut card, first)
+    let code = card::serve(&mut card, first);
+    card.bus.mark(format_args!(
+        "the kernel has no more orders; the driver ends"
+    ));
+    code
 }

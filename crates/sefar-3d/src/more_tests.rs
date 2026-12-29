@@ -79,6 +79,7 @@ impl Sheet {
             }),
             rgba: v.len() % 2 == 1,
             turned: false,
+            tiled: false,
             why: Default::default(),
         };
         let mut other = Target {
@@ -689,5 +690,383 @@ fn an_order_says_no_more_than_it_can() {
     odd[1].offset.steps = 1.0;
     for l in odd {
         assert!(!try_one(state, Topology::Strip, l), "{l:?}");
+    }
+}
+
+/// What the vertex program made here and the card's own hands on: the same
+/// picture, whatever the program puts out and however corners are named.
+#[test]
+fn finished_corners_give_the_same_picture() {
+    let places = |n: u32| -> Vec<Attribute> {
+        let all = (0..n).map(|n| Attribute {
+            location: n,
+            offset: n * 16,
+            format: Format::Float(4),
+        });
+        all.collect()
+    };
+    let point = [
+        words(include_bytes!("../shaders/point.vert.O.spv")),
+        words(include_bytes!("../shaders/point.frag.O.spv")),
+    ];
+    let state = State {
+        depth: Some(Depth {
+            test: Compare::Less,
+            write: true,
+        }),
+        ..add()
+    };
+    let mut dice = Dice(5);
+    for (programs, topology) in [
+        ([code("flat"), code("smooth")], Topology::Triangles),
+        ([code("flat"), code("smooth")], Topology::Strip),
+        ([code("flat"), code("smooth")], Topology::Fan),
+        ([code("flat"), code("smooth")], Topology::Lines),
+        ([code("flat"), code("smooth")], Topology::LineStrip),
+        ([code("flat"), code("holes")], Topology::Triangles),
+        (point, Topology::Points),
+    ] {
+        let p = Pipeline::new(&programs[0], &programs[1], 32, &places(2), state).unwrap();
+        for named in [false, true] {
+            let mut part = || dice.below(1000) as f32 / 500.0 - 1.0;
+            let v: Vec<[f32; 8]> = (0..40)
+                .map(|_| {
+                    let c = [part().abs(), part().abs(), part().abs(), 0.5];
+                    let c = match topology {
+                        Topology::Points => [0.0, 0.0, 1.0, 1.0 + 9.0 * c[0]],
+                        _ => c,
+                    };
+                    corner([1.2 * part(), 1.2 * part()], part().abs(), c)
+                })
+                .collect();
+            let vertices = bytes(v.as_flattened());
+            let order: Vec<u32> = (0..50).map(|_| dice.below(40) as u32).collect();
+            let draw = Draw {
+                topology,
+                vertices: &vertices,
+                indices: match named {
+                    true => Indices::U32(&order),
+                    false => Indices::None { first: 4 },
+                },
+                count: if named { 50 } else { 33 },
+                uniforms: &[],
+                textures: &[],
+                viewport: (3, 2, 60, 50),
+                scissor: Some((5, 5, 50, 40)),
+                live: Live::default(),
+            };
+            let f = finish(&p, &draw).unwrap();
+            let mut own =
+                Pipeline::new(&f.program, &programs[1], f.stride, &f.attributes, state).unwrap();
+            assert_eq!(own.links, f.links);
+            own.links = f.links;
+            let ready: Vec<u8> = f.vertices.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let again = Draw {
+                vertices: &ready,
+                indices: Indices::U32(&f.order),
+                ..draw
+            };
+            let mut all = [&p, &own].into_iter().zip([&draw, &again]).map(|(p, d)| {
+                let mut s = Sheet::new(64, 64);
+                let mut to = Target {
+                    width: 64,
+                    height: 64,
+                    pitch: 64,
+                    color: &mut s.color,
+                    depth: Some(&mut s.depth),
+                    stencil: None,
+                };
+                let drawn = Reference.draw(p, d, &mut to).unwrap();
+                (drawn.pixels, s.color, s.depth)
+            });
+            let (want, got) = (all.next().unwrap(), all.next().unwrap());
+            assert!(want.0 > 0, "{topology:?}: nothing to compare");
+            assert!(want == got, "{topology:?}, named {named}");
+        }
+    }
+}
+
+/// Points, lines and triangles on their own are those of a strip.
+#[test]
+fn neighbours_come_apart_in_their_order() {
+    let all = [
+        (Topology::Points, 3, vec![0, 1, 2]),
+        (Topology::Lines, 5, vec![0, 1, 2, 3]),
+        (Topology::LineStrip, 4, vec![0, 1, 1, 2, 2, 3]),
+        (Topology::Triangles, 7, vec![0, 1, 2, 3, 4, 5]),
+        (Topology::Strip, 2, vec![]),
+    ];
+    for (t, count, want) in all {
+        assert_eq!(t.alone(count).1, want, "{t:?}");
+    }
+    // Which corner comes first counts too: it is the one that gives what is
+    // not blended.
+    for t in [Topology::Strip, Topology::Fan] {
+        let (alone, order) = t.alone(6);
+        assert_eq!((alone, order.len()), (Topology::Triangles, 12));
+    }
+}
+
+// ---- Four samples a pixel ----
+
+const PLACES: [(u32, Format); 2] = [(0, Format::Float(4)), (16, Format::Float(4))];
+fn drawn_by(pixel: &str, state: State) -> Pipeline {
+    let all: Vec<Attribute> = (0..)
+        .zip(PLACES)
+        .map(|(location, (offset, format))| Attribute {
+            location,
+            offset,
+            format,
+        })
+        .collect();
+    Pipeline::new(&code("flat"), &code(pixel), 32, &all, state).unwrap()
+}
+/// Pictures of all samples, one after the other.
+struct Four(Sheet);
+impl Four {
+    fn new(wide: u32, high: u32) -> Self {
+        let mut s = Sheet::new(wide, high * 4);
+        s.high = high;
+        Self(s)
+    }
+    fn to(&mut self) -> Target<'_> {
+        Target {
+            width: self.0.wide,
+            height: self.0.high,
+            pitch: self.0.wide,
+            color: &mut self.0.color,
+            depth: Some(&mut self.0.depth),
+            stencil: Some(&mut self.0.stencil),
+        }
+    }
+    fn at(&self, x: u32, y: u32, n: u32) -> usize {
+        (((n * self.0.high) + y) * self.0.wide + x) as usize
+    }
+}
+fn all_of(topology: Topology, vertices: &[u8], wide: u32, high: u32) -> Draw<'_> {
+    Draw {
+        topology,
+        vertices,
+        indices: Indices::None { first: 0 },
+        count: vertices.len() as u32 / 32,
+        uniforms: &[],
+        textures: &[],
+        viewport: (0, 0, wide, high),
+        scissor: None,
+        live: Live::default(),
+    }
+}
+
+/// The samples are those pixels of a picture eight times as large whose
+/// middles are where they are: moved by half of one, as all lie on a corner.
+#[test]
+fn a_sample_is_a_pixel_of_a_larger_picture() {
+    let state = State {
+        depth: Some(Depth {
+            test: Compare::Less,
+            write: true,
+        }),
+        ..State::default()
+    };
+    let p = drawn_by("smooth", state);
+    let [vertex, pixel] = point_programs();
+    let all: Vec<Attribute> = p.attributes.clone();
+    let points = Pipeline::new(&vertex, &pixel, 32, &all, state).unwrap();
+    let mut dice = Dice(21);
+    for round in 0..60 {
+        let round_points = round % 3 == 0;
+        // On 1/256 of a pixel, so that both pictures have them exactly, and
+        // none outside: a triangle that is cut gets corners in between.
+        let mut v = Vec::new();
+        for _ in 0..if round_points { 4 } else { 9 } {
+            let at = [0, 1].map(|_| dice.below(63 * 256) as f32 / 256.0);
+            let z = dice.below(1000) as f32 / 1000.0;
+            let size = 1.0 + dice.below(28 * 8) as f32 / 8.0;
+            v.push(corner(at.map(seen), z, [0.1, 0.7, 0.3, size]));
+        }
+        let large: Vec<[f32; 8]> = (v.iter())
+            .map(|c| {
+                let mut c = *c;
+                c[0] += 1.0 / 512.0;
+                c[1] += 1.0 / 512.0;
+                c[7] *= 8.0;
+                c
+            })
+            .collect();
+        let (own, topology) = match round_points {
+            true => (&points, Topology::Points),
+            false => (&p, Topology::Triangles),
+        };
+        let [v, large] = [&v, &large].map(|v| bytes(v.as_flattened()));
+        let mut got = Four::new(64, 64);
+        let mut to = got.to();
+        let drawn = four(
+            own,
+            &all_of(topology, &v, 64, 64),
+            &mut to,
+            Cover::default(),
+        )
+        .unwrap();
+        let mut want = Sheet::new(512, 512);
+        let mut to = Target {
+            width: 512,
+            height: 512,
+            pitch: 512,
+            color: &mut want.color,
+            depth: Some(&mut want.depth),
+            stencil: None,
+        };
+        Reference
+            .draw(own, &all_of(topology, &large, 512, 512), &mut to)
+            .unwrap();
+        let mut any = 0;
+        for n in 0..4 {
+            let [a, b] = FOUR[n as usize].map(|v| u32::from(v) / 2);
+            for (x, y) in (0..64).flat_map(|y| (0..64).map(move |x| (x, y))) {
+                let there = got.0.depth[got.at(x, y, n)];
+                let here = want.depth[((y * 8 + b) * 512 + x * 8 + a) as usize];
+                // Thin ones are steep.
+                let near = (there - here).abs() < 1e-3;
+                assert!(near, "{x}, {y}, {n}: {there} {here}");
+                any += u64::from(there != 1.0);
+            }
+        }
+        assert!(drawn.pixels >= any && (any > 0 || drawn.pixels == 0));
+    }
+}
+
+/// A line is as wide as a pixel, whichever way it goes, and no longer than
+/// from end to end.
+#[test]
+fn a_line_with_samples_is_a_pixel_wide() {
+    let p = drawn_by("smooth", State::default());
+    let mut dice = Dice(4);
+    for _ in 0..300 {
+        let ends = [0, 1].map(|_| [0, 1].map(|_| dice.below(64 * 256) as f64 / 256.0));
+        let v = ends.map(|e| corner(e.map(|v| seen(v as f32)), 0.5, [1.0; 4]));
+        let v = bytes(v.as_flattened());
+        let mut got = Four::new(64, 64);
+        let mut to = got.to();
+        four(
+            &p,
+            &all_of(Topology::Lines, &v, 64, 64),
+            &mut to,
+            Cover::default(),
+        )
+        .unwrap();
+        let [a, b] = ends;
+        let way = [b[0] - a[0], b[1] - a[1]];
+        let long = way[0].hypot(way[1]);
+        for n in 0..4 {
+            for (x, y) in (0..64).flat_map(|y| (0..64).map(move |x| (x, y))) {
+                let at = [x, y];
+                let at = [0, 1].map(|k| f64::from(at[k]) + f64::from(FOUR[n][k]) / 16.0);
+                let to = [at[0] - a[0], at[1] - a[1]];
+                let part = (to[0] * way[0] + to[1] * way[1]) / long / long;
+                let from = ((to[0] * way[1] - to[1] * way[0]) / long).abs();
+                // On an edge either way will do.
+                if part.abs() < 1e-9 || (part - 1.0).abs() < 1e-9 || (from - 0.5).abs() < 1e-9 {
+                    continue;
+                }
+                let want = (0.0..1.0).contains(&part) && from < 0.5;
+                let there = got.0.color[got.at(x, y, n as u32)] != 0;
+                assert_eq!(there, want, "{ends:?}: {x}, {y}, {n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_draw_changes_the_samples_it_may() {
+    let p = drawn_by("smooth", State::default());
+    let sheet = |c: [f32; 4]| {
+        let v = SQUARE.map(|at| corner(at, 0.5, c));
+        bytes(v.as_flattened())
+    };
+    for mask in 0..16 {
+        for (n, many) in [(0.0, 0), (0.25, 1), (0.5, 2), (0.6, 2), (0.75, 3), (1.0, 4)] {
+            let v = sheet([1.0, 1.0, 1.0, n]);
+            for by_opacity in [false, true] {
+                let c = Cover {
+                    mask,
+                    by_opacity,
+                    opaque: true,
+                };
+                let mut got = Four::new(5, 3);
+                let mut to = got.to();
+                let d = all_of(Topology::Strip, &v, 5, 3);
+                four(&p, &d, &mut to, c).unwrap();
+                for s in 0..4 {
+                    let asked = mask >> s & 1 != 0 && (!by_opacity || s < many);
+                    let want = if asked { u32::MAX } else { 0 };
+                    assert_eq!(got.0.color[got.at(4, 2, s)], want);
+                }
+            }
+        }
+    }
+}
+
+/// Through an order, with every way samples may lie: the same as without.
+#[test]
+fn four_samples_are_the_same_through_the_other_end() {
+    let mut dice = Dice(77);
+    let rule = Stencil {
+        test: Compare::GreaterEqual,
+        fail: Change::Up,
+        behind: Change::Invert,
+        pass: Change::Replace,
+    };
+    let state = State {
+        depth: Some(Depth {
+            test: Compare::Less,
+            write: true,
+        }),
+        stencil: Some([rule; 2]),
+        ..add()
+    };
+    for round in 0..32u8 {
+        let p = drawn_by(["smooth", "holes"][usize::from(round / 16)], state);
+        let (turned, order) = (round & 1 != 0, round >> 1 & 3);
+        let v: Vec<[f32; 8]> = (0..30)
+            .map(|_| {
+                let mut part = || dice.below(1000) as f32 / 1000.0;
+                let at = [part() * 2.4 - 1.2, part() * 2.4 - 1.2];
+                corner(at, part(), [part(), part(), part(), part()])
+            })
+            .collect();
+        let v = bytes(v.as_flattened());
+        let topology = [Topology::Triangles, Topology::LineStrip][usize::from(round >> 3 & 1)];
+        let mut draw = all_of(topology, &v, 37, 41);
+        draw.live.marks = [Marks {
+            read: 255,
+            write: 255,
+            value: 9,
+        }; 2];
+        let cover = Cover {
+            mask: 15 ^ (round & 4),
+            by_opacity: round & 8 != 0,
+            opaque: false,
+        };
+        let [mut want, mut got] = [0, 1].map(|_| Four::new(37, 41));
+        four(&p, &draw, &mut want.to(), cover).unwrap();
+        let mut memory = vec![0; 1 << 20];
+        let mut by = StandIn::new(turned);
+        by.four = Some(order);
+        let mut near = shared::Near {
+            memory: &mut memory,
+            run: Box::new(|own, words| {
+                by.run(own, words);
+                Ok(())
+            }),
+            rgba: round & 2 != 0,
+            turned,
+            tiled: false,
+            why: Default::default(),
+        };
+        let done = near.draw_with(&p, &draw, &mut got.to(), Some((order, cover)));
+        assert!(done.is_ok(), "{}", near.why);
+        assert!(want.0.color.iter().any(|v| *v != 0));
+        assert!(want.0.color == got.0.color && want.0.depth == got.0.depth);
+        assert!(want.0.stencil == got.0.stencil);
     }
 }

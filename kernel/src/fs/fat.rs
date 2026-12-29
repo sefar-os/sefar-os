@@ -962,26 +962,42 @@ impl Fat {
         let size = u32::try_from(data.len()).map_err(|_| Errno::NoSpc)?;
         let spc = i.spc;
         let count = size.div_ceil(spc as u32 * SECTOR as u32);
-        let mut table = alloc::vec![0u8; i.fat_sectors as usize * SECTOR];
-        if table.len() / 4 < i.clusters as usize + 2 {
+        // A fresh volume normally has a long free prefix. Read only the
+        // sectors through the chosen run, including both partial sectors.
+        let limit = i.fat_sectors as usize * SECTOR;
+        if limit / 4 < i.clusters as usize + 2 {
             return Err(Errno::Io);
         }
-        let mut lba = i.base + i.fat_start;
-        for buf in table.chunks_mut(INSTALL_BATCH) {
-            i.dev.read(lba, buf)?;
-            lba += (buf.len() / SECTOR) as u64;
-        }
+        let mut table = Vec::new();
         let mut run = 0;
-        let Some(last) = (2..i.clusters + 2).find(|&c| {
-            run = if le32(&table, c as usize * 4) & 0x0fff_ffff == 0 {
+        let mut last = 2;
+        while last < i.clusters + 2 {
+            let off = last as usize * 4;
+            if off == table.len() || table.is_empty() {
+                let old = table.len();
+                let end = (old + INSTALL_BATCH).min(limit);
+                table
+                    .try_reserve_exact(end - old)
+                    .map_err(|_| Errno::NoMem)?;
+                table.resize(end, 0);
+                i.dev.read(
+                    i.base + i.fat_start + (old / SECTOR) as u64,
+                    &mut table[old..],
+                )?;
+            }
+            run = if le32(&table, off) & 0x0fff_ffff == 0 {
                 run + 1
             } else {
                 0
             };
-            run == count
-        }) else {
+            if run == count {
+                break;
+            }
+            last += 1;
+        }
+        if run != count {
             return Ok(false);
-        };
+        }
         let first = last + 1 - count;
         if i.cluster_lba(last) + spc > i.total {
             return Err(Errno::Io);

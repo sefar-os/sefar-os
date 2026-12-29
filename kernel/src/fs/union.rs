@@ -80,7 +80,19 @@ impl Union {
     fn copy_up(&self, path: &[&str], node: &Arc<Node>) -> KResult<()> {
         self.parents(path)?;
         let storage;
+        let image = node.load_program()?;
         let data: &[u8] = match node.resident {
+            None if image.is_some() => {
+                let program = image.as_ref().unwrap();
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(program.len())
+                    .map_err(|_| Errno::NoMem)?;
+                bytes.resize(program.len(), 0);
+                program.read_at(0, &mut bytes)?;
+                storage = bytes;
+                &storage
+            }
             Some(bytes) => bytes,
             None => {
                 storage = node.data.lock().clone();
@@ -110,6 +122,13 @@ impl FileSystem for Union {
         }
     }
 
+    fn program_node(&self, path: &[&str]) -> Option<Arc<Node>> {
+        if self.in_upper(path) {
+            None
+        } else {
+            self.low(path)
+        }
+    }
     fn resident(&self, path: &[&str]) -> Option<&'static [u8]> {
         if self.in_upper(path) {
             return None;

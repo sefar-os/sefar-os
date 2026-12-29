@@ -14,6 +14,7 @@
 #![no_main]
 extern crate alloc;
 use alloc::{vec, vec::Vec};
+use core::sync::atomic::{AtomicI64, Ordering};
 use libsefar::{
     self as os, entry, eprintln,
     gpu::card::{self, Done, Frame, Picture, Refusal},
@@ -105,6 +106,27 @@ const TEST_ENDS: bool = option_env!("SEFAR_TEST_ENDS").is_some();
 /// For scripts/test-gpu-cube.py pointer: programs' pictures take 200 ms and
 /// stay empty, and the pointer is asked for meanwhile.
 const TEST_LONG: bool = TEST_POINTER && TEST_PROGRAMS && !TEST_ENDS;
+
+/// After so long no further draw of an order is begun: the kernel stops a
+/// driver that keeps the desktop waiting for 500 ms, and on a slow computer
+/// a single draw may take a good part of that. The program asks again.
+const LATE_US: i64 = 80_000;
+/// When the order at hand began, in microseconds.
+static BEGAN: AtomicI64 = AtomicI64::new(0);
+fn now_us() -> i64 {
+    let now = os::clock();
+    now.0 * 1_000_000 + i64::from(now.1)
+}
+/// The driver without a card, for the pictures that stay with a program.
+fn stand_in() -> sefar_3d::shared::StandIn {
+    let mut by = sefar_3d::shared::StandIn::default();
+    by.most = 8;
+    // A single one cannot be divided.
+    by.longest = 3000;
+    let late = || now_us() - BEGAN.load(Ordering::Relaxed) >= LATE_US;
+    by.late = Some(alloc::boxed::Box::new(late));
+    by
+}
 
 struct Bochs {
     ran: u32,
@@ -227,13 +249,10 @@ impl card::Card for Bochs {
             if TEST_TOLD {
                 tell_order(&own, all, &mut self.told);
             }
-            let start = os::clock();
-            // On a slow computer a full order takes longer than the kernel
-            // waits. The program sends the rest again.
-            self.shared.most = 8;
+            let start = now_us();
+            BEGAN.store(start, Ordering::Relaxed);
             self.shared.run(all, words);
-            let end = os::clock();
-            let us = (end.0 - start.0) * 1_000_000 + i64::from(end.1) - i64::from(start.1);
+            let us = now_us() - start;
             self.worked += us.clamp(0, 1_000_000) as u64;
             return Ok(());
         }
@@ -348,7 +367,7 @@ fn main(_args: &[&str]) -> i32 {
     let mut card = Bochs {
         ran: 0,
         worked: 0,
-        shared: Default::default(),
+        shared: stand_in(),
         told: Vec::new(),
         again: os::uptime_ms() > 20_000,
         large: 0,

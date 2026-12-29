@@ -91,6 +91,9 @@ impl<'a> Row<'a> {
         self
     }
     fn tall(&self) -> i32 {
+        if !self.sub.is_empty() && gui::line_height(Style::Body) > 24 {
+            return gui::line_height(Style::Body) + gui::line_height(Style::Small) + 12;
+        }
         match (&self.mark, self.sub.is_empty()) {
             (Mark::Art(_), true) => 48,
             (Mark::Art(_), false) => 56,
@@ -249,10 +252,23 @@ impl Flow<'_, '_> {
         if r.sub.is_empty() {
             i.start(self.s, Style::Body, i.at(x, 0, w, h), &r.title, ink);
         } else {
-            let m = (h - 40) / 2;
-            i.start(self.s, Style::Body, i.at(x, m, w, 22), &r.title, ink);
+            let extra = (gui::line_height(Style::Body) - 24).max(0);
+            let m = (h - 40 - 2 * extra) / 2;
+            i.start(
+                self.s,
+                Style::Body,
+                i.at(x, m, w, 22 + extra),
+                &r.title,
+                ink,
+            );
             let soft = palette().soft;
-            i.start(self.s, Style::Small, i.at(x, m + 21, w, 18), &r.sub, soft);
+            i.start(
+                self.s,
+                Style::Small,
+                i.at(x, m + 21 + extra, w, 18 + extra),
+                &r.sub,
+                soft,
+            );
         }
     }
 
@@ -604,6 +620,7 @@ fn address(f: &mut Flow, n: &os::NetInfo) {
             ))
         ];
         f.rows(f.t("Keep this address?", "أتبقي هذا العنوان؟"), rows);
+        return;
     }
     let how = alloc::vec![
         (f.t("Automatic", "تلقائي"), !a.hand, f.hit(sys::DHCP)),
@@ -843,6 +860,15 @@ fn access(f: &mut Flow) {
         )),
     ];
     f.rows(f.t("Seeing", "الرؤية"), rows);
+    let sizes = ["100%", "115%", "130%", "150%"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| (label, a.reading == i, f.hit(READING + i as u32)))
+        .collect();
+    f.rows(
+        f.t("Desktop text", "نص سطح المكتب"),
+        alloc::vec![item("", alloc::vec![End::Choose(sizes)])],
+    );
     f.links(&[
         (f.t("Size of everything", "حجم كل شيء"), 6),
         (f.t("Speed of the pointer", "سرعة المؤشر"), 12),
@@ -1114,6 +1140,16 @@ fn power(f: &mut Flow) {
         "Off means a black picture, as dim as this screen goes. Its lamp stays on.",
         "الإطفاء صورة سوداء بأقل سطوع لهذه الشاشة، ويبقى مصباحها مضاء.",
     ));
+    let rest = End::Press(None, f.t("Now", "الآن"), f.hit(REST));
+    f.rows(
+        "",
+        alloc::vec![
+            item(f.t("Screen standby", "خمول الشاشة"), alloc::vec![rest]).sub(f.t(
+                "Apps stay running. Use a key or the mouse to wake.",
+                "تبقى البرامج قيد التشغيل. حرّك الفأرة أو اضغط مفتاحًا للإيقاظ."
+            ))
+        ],
+    );
     let lock = End::Press(Some(Sign::Lock), f.t("Lock", "اقفل"), Hit::Lock);
     f.rows(
         "",
@@ -1418,6 +1454,34 @@ fn app(f: &mut Flow, one: &One) {
         rows.push(value(f.t("Opens", "يفتح"), tr(l, en, ar)).mark(OPENS));
     }
     f.rows(f.t("Information", "معلومات"), rows);
+    if mine && !one.grant.is_empty() {
+        let net = one.rights & os::cap::NET != 0;
+        let mut ends = alloc::vec![End::Switch(net, f.hit(ALLOW_NET))];
+        if !net {
+            ends.push(End::Press(
+                None,
+                f.t("Open once", "افتح مرة"),
+                f.hit(ONCE_NET),
+            ));
+        }
+        f.rows(
+            f.t("Next desktop launch", "التشغيل التالي من سطح المكتب"),
+            alloc::vec![
+                item(f.t("Network", "الشبكة"), ends),
+                item(
+                    f.t("Start other programs", "تشغيل برامج أخرى"),
+                    alloc::vec![End::Switch(
+                        one.rights & os::cap::SPAWN != 0,
+                        f.hit(ALLOW_SPAWN)
+                    )]
+                )
+            ],
+        );
+        f.note(f.t(
+            "Close the app and reopen it for changes to apply.",
+            "أغلق التطبيق وأعد فتحه لتطبيق التغييرات.",
+        ));
+    }
     let teller = v.prefs.tellers.iter().position(|t| t.0 == a.id);
     if let Some(n) = teller {
         let on = End::Switch(v.prefs.tellers[n].1, f.hit(TELLER + n as u32));

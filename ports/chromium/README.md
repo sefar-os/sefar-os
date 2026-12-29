@@ -269,8 +269,15 @@ By default SwiftShader does everything. With
 `--sefar-webgl-device=0x5EFA00000001` (patch `full/0142`), or that number in
 `/etc/webgl-device` of a trial image, WebGL 1 pages use ours and WebGL 2 stays
 with SwiftShader. Ours leaves out pictures of floats, and writes what it cannot
-do in the log once. It has no samples: a page that asks for smooth edges draws
-into its canvas directly and is told so (`full/0144-sefar-no-empty-smoothing.patch`).
+do in the log once. Smooth edges, WebGL's default, take four samples a pixel.
+Ours offers them only where the card's driver has drawn its trial pictures with
+them at the start and they were right; else a page draws into its canvas
+directly and is told so (`full/0144-sefar-no-empty-smoothing.patch`). The same
+patch leaves them out for a canvas of more than 1.3 million pixels: samples take
+36 bytes a pixel of the 128 MiB that a program may share with the card.
+
+`sefar://gpu` has a table of what the card drew, what went to the processor and
+what was not drawn at all, each with its reason (`crates/sefar-vk/src/meter.rs`).
 
 Ours draws on the processor. An image built with `SEFAR_WEBGL_CARD=1` has
 `/etc/webgl-card` as well: then pictures live in memory shared with the display

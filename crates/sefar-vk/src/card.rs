@@ -12,9 +12,13 @@
 //! The card does not look into the processor's caches. What this program
 //! wrote goes out of them before the card may want it, and what the card
 //! wrote is forgotten before it is read here.
-use crate::{object::Image, say_all};
+use crate::{
+    meter::{self, Kind, Refused},
+    object::Image,
+    say_all,
+};
 use sefar_3d::{
-    Attribute, Compare, Depth, Draw, Format, Live, Marks, State, Stencil, Topology,
+    Attribute, Compare, Cover, Depth, Draw, Format, Live, Marks, State, Stencil, Topology,
     shared::{self, Canvas, Letter, StandIn, Work},
     wire,
 };
@@ -42,11 +46,15 @@ struct Area {
     at: usize,
     words: usize,
     turned: bool,
+    /// The driver draws with four samples a pixel: how their depths lie.
+    four: Option<u8>,
     most_pixels: u32,
 }
 const STAGE: usize = shared::MOST_LETTER;
 const PICTURES: usize = STAGE + (8 << 20) / 4;
 const PAGE: usize = 1024;
+/// The most a draw may have of vertices and their numbers.
+pub const MOST_WORDS: usize = PICTURES - STAGE - 64;
 /// The most pictures get.
 pub fn room() -> u64 {
     area().map_or(0, |a| (a.words - PICTURES) as u64 * 4)
@@ -63,6 +71,9 @@ struct Card {
     whose: Vec<usize>,
     by: StandIn,
     off: bool,
+    /// Where colours would go that nobody writes, and how many pages: a
+    /// card always has a picture for them.
+    hidden: Option<(usize, usize)>,
     drawn: [u64; 2],
     /// Orders, and at how many draws to say so next.
     orders: u64,
@@ -73,7 +84,9 @@ static OUTSIDE: AtomicU64 = AtomicU64::new(0);
 pub fn drawn_here(why: &str) {
     if on() {
         OUTSIDE.fetch_add(1, Ordering::Relaxed);
+        // Without a reason it was counted where it was refused.
         if !why.is_empty() {
+            meter::count(Kind::Here, why);
             say_all(&format!("a draw that the card is not asked for: {why}"));
         }
     }
@@ -112,16 +125,20 @@ fn open() -> Option<Area> {
         at: memory.as_mut_ptr() as usize,
         words: memory.len(),
         turned: reply.turned,
+        four: reply.four,
         most_pixels: reply.most_pixels,
     };
+    let mut by = StandIn::new(reply.turned);
+    by.four = reply.four;
     *card() = Some(Card {
         run,
         free: vec![(PICTURES, (area.words - PICTURES) / PAGE)],
         next: STAGE,
         letter: None,
         whose: Vec::new(),
-        by: StandIn::new(reply.turned),
+        by,
         off: false,
+        hidden: None,
         drawn: [0; 2],
         orders: 0,
         say_at: 1,
@@ -182,6 +199,12 @@ fn given() -> Option<(&'static mut [u32], Run)> {
     let turned = kind.contains("turned");
     let memory = Box::leak(vec![0; (64 << 20) / 4].into_boxed_slice());
     let mut by = StandIn::new(turned);
+    // As drivers before there were samples, or in another order.
+    by.four = match kind.split_once("four") {
+        _ if kind.contains("old") => None,
+        Some((_, n)) => n.get(..1).and_then(|n| n.parse().ok()),
+        None => Some(0),
+    };
     let mut orders = 0u32;
     let run = move |memory: &mut [u32], words: usize| {
         orders += 1;
@@ -207,7 +230,7 @@ fn given() -> Option<(&'static mut [u32], Run)> {
                 .first_chunk()
                 .and_then(shared::hear)
                 .unwrap_or_default();
-            let r = shared::reply(r.done, r.turned, r.most_pixels, "not this one");
+            let r = shared::reply(r.done, r.turned, r.four, r.most_pixels, "not this one");
             memory[..shared::REPLY].copy_from_slice(&r);
         }
         Ok(())
@@ -252,10 +275,12 @@ pub fn gone() -> bool {
 pub fn take(bytes: usize) -> Option<*mut u8> {
     let area = area()?;
     let mut card = card();
-    let free = &mut card.as_mut()?.free;
+    let card = card.as_mut()?;
     let pages = bytes.div_ceil(PAGE * 4);
-    let Some(n) = free.iter().position(|f| f.1 >= pages) else {
+    let Some(at) = card.find(pages) else {
+        let free = &card.free;
         // The processor draws on it, and that is slow: worth a line.
+        meter::count(Kind::Note, "no room for a picture in the shared memory");
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Ordering::Relaxed) {
             let left: usize = free.iter().map(|f| f.1).sum();
@@ -268,11 +293,6 @@ pub fn take(bytes: usize) -> Option<*mut u8> {
         }
         return None;
     };
-    let at = free[n].0;
-    match free[n].1 == pages {
-        true => drop(free.remove(n)),
-        false => free[n] = (at + pages * PAGE, free[n].1 - pages),
-    }
     let at = (area.at + at * 4) as *mut u8;
     // Nothing of another page is ever in it.
     unsafe { at.write_bytes(0, pages * PAGE * 4) };
@@ -282,18 +302,7 @@ pub fn give_back(at: *mut u8, bytes: usize) {
     let Some(from) = place(at) else { return };
     settle();
     if let Some(card) = card().as_mut() {
-        let free = &mut card.free;
-        let n = free.partition_point(|f| f.0 < from);
-        free.insert(n, (from, bytes.div_ceil(PAGE * 4)));
-        // Neighbours become one.
-        let mut all: Vec<(usize, usize)> = Vec::with_capacity(free.len());
-        for f in free.drain(..) {
-            match all.last_mut() {
-                Some(l) if l.0 + l.1 * PAGE == f.0 => l.1 += f.1,
-                _ => all.push(f),
-            }
-        }
-        *free = all;
+        card.give(from, bytes.div_ceil(PAGE * 4));
     }
 }
 /// The word of the shared memory at which this is.
@@ -301,6 +310,10 @@ pub fn place(at: *const u8) -> Option<usize> {
     let a = AREA.get().copied().flatten()?;
     let from = (at as usize).checked_sub(a.at)?;
     (from < a.words * 4).then_some(from / 4)
+}
+/// Whether pictures may have four samples a pixel. As [`on`], always the same.
+pub fn four() -> Option<u8> {
+    area()?.four
 }
 pub fn turned() -> bool {
     area().is_some_and(|a| a.turned)
@@ -404,21 +417,29 @@ fn for_card(i: &Image, change: bool) {
 /// All that is drawn into, laid out for the card.
 #[derive(Clone, Copy)]
 pub struct Goal<'a> {
-    pub color: (&'a Image, u32, u32),
+    /// A side and a level of it. None: only depths and stencils change.
+    pub color: Option<(&'a Image, u32, u32)>,
     pub depth: Option<&'a Image>,
 }
 impl Goal<'_> {
+    fn size(&self) -> (u32, u32) {
+        let own = self.color.map(|(i, _, level)| i.layout.size(level));
+        let deep = || self.depth.map_or((0, 0), |d| d.layout.size(0));
+        own.unwrap_or_else(deep)
+    }
+    /// Where a picture without colours has its own is for [`Card::add`].
     fn canvas(&self, a: &Area) -> Result<Canvas, &'static str> {
         const OUTSIDE: &str = "a picture outside the shared memory";
-        let (i, side, level) = self.color;
-        let (width, height) = i.layout.size(level);
+        let (width, height) = self.size();
         let page = |at: usize| at.is_multiple_of(PAGE).then_some(at);
-        let c = i.color().ok_or("no colours")?;
         let (mut depth, mut stencil) = (None, None);
+        let samples = |i: &Image| i.four;
+        let four = (self.color.map(|c| samples(c.0))).or(self.depth.map(samples));
+        let four = four.unwrap_or(false);
         if let Some(d) = self.depth {
             let (w, h) = d.layout.size(0);
             // Their tiles follow from the width.
-            if !d.tiled() || w != width || h < height {
+            if !d.tiled() || w != width || h < height || d.four != four {
                 return Err("depths of another width");
             }
             let from = place(d.span().0).ok_or(OUTSIDE)?;
@@ -435,15 +456,31 @@ impl Goal<'_> {
         if width * height > a.most_pixels {
             return Err("a picture this large");
         }
+        let (mut color, mut pitch, mut rgba) = (0, width.next_multiple_of(16), true);
+        if four {
+            pitch = sefar_3d::tiles::depths(width, height).0 / 4;
+        }
+        if let Some((i, side, level)) = self.color {
+            color = place(i.span().0).ok_or(OUTSIDE)?;
+            if four && (!i.tiled() || page(color).is_none()) {
+                return Err("samples that lie another way");
+            }
+            if !four {
+                color += i.first(side, level);
+                pitch = i.pitch() as u32;
+            }
+            rgba = !i.color().ok_or("no colours")?.blue_first;
+        }
         Ok(Canvas {
             width,
             height,
-            color: place(i.span().0).ok_or(OUTSIDE)? + i.first(side, level),
-            pitch: i.pitch() as u32,
-            rgba: !c.blue_first,
+            color,
+            pitch,
+            rgba,
             depth,
             stencil,
             turned: a.turned,
+            four: a.four.filter(|_| four),
         })
     }
 }
@@ -457,6 +494,8 @@ pub struct Job<'a> {
     pub stride: u32,
     pub attributes: &'a [Attribute],
     pub state: State,
+    /// Which samples, where there are several.
+    pub cover: Cover,
     /// Vertices, uniforms and textures are not looked at.
     pub draw: &'a Draw<'a>,
     pub vertices: &'a [u8],
@@ -464,18 +503,19 @@ pub struct Job<'a> {
     pub textures: &'a [(&'a Image, wire::Stored, [u8; 4])],
     pub uniforms: [Vec<Vec<u32>>; 2],
     /// Set once the driver refuses one like this.
-    pub refused: &'a AtomicBool,
+    pub refused: &'a Refused,
 }
 
+const GONE: &str = "the card takes no more orders";
 /// Leave a draw to the card. An error: it has to be drawn here, and why
-/// (nothing where that was said before).
+/// (nothing where that was counted already).
 pub fn draw(job: &Job) -> Result<(), &'static str> {
-    let area = area().ok_or("")?;
-    if job.refused.load(Ordering::Acquire) {
+    let area = area().ok_or(GONE)?;
+    if job.refused.again() {
         return Err("");
     }
     let mut card = card();
-    let card = card.as_mut().filter(|c| !c.off).ok_or("")?;
+    let card = card.as_mut().filter(|c| !c.off).ok_or(GONE)?;
     card.add(&area, job)
 }
 /// Everything that was left to the card is done after this.
@@ -488,8 +528,50 @@ pub fn settle() {
 }
 
 impl Card {
+    fn hidden(&mut self, area: &Area, words: usize) -> Result<usize, &'static str> {
+        let pages = words.div_ceil(PAGE);
+        if let Some((at, _)) = self.hidden.filter(|h| h.1 >= pages) {
+            return Ok(at);
+        }
+        self.settle(area);
+        if let Some((at, pages)) = self.hidden.take() {
+            self.give(at, pages);
+        }
+        let at = self.find(pages).ok_or("no room for a picture")?;
+        self.hidden = Some((at, pages));
+        Ok(at)
+    }
+    /// Free pages one after the other.
+    fn find(&mut self, pages: usize) -> Option<usize> {
+        let free = &mut self.free;
+        let n = free.iter().position(|f| f.1 >= pages)?;
+        let at = free[n].0;
+        match free[n].1 == pages {
+            true => drop(free.remove(n)),
+            false => free[n] = (at + pages * PAGE, free[n].1 - pages),
+        }
+        Some(at)
+    }
+    fn give(&mut self, from: usize, pages: usize) {
+        let free = &mut self.free;
+        let n = free.partition_point(|f| f.0 < from);
+        free.insert(n, (from, pages));
+        // Neighbours become one.
+        let mut all: Vec<(usize, usize)> = Vec::with_capacity(free.len());
+        for f in free.drain(..) {
+            match all.last_mut() {
+                Some(l) if l.0 + l.1 * PAGE == f.0 => l.1 += f.1,
+                _ => all.push(f),
+            }
+        }
+        *free = all;
+    }
+
     fn add(&mut self, area: &Area, j: &Job) -> Result<(), &'static str> {
-        let canvas = j.into.canvas(area)?;
+        let mut canvas = j.into.canvas(area)?;
+        if j.into.color.is_none() {
+            canvas.color = self.hidden(area, canvas.color_words())?;
+        }
         let (state, d) = (&j.state, j.draw);
         if state.depth.is_some() && canvas.depth.is_none()
             || state.stencil.is_some() && canvas.stencil.is_none()
@@ -512,7 +594,7 @@ impl Card {
             self.settle(area);
         }
         if self.off {
-            return Err("");
+            return Err(GONE);
         }
         let memory = whole(area);
         let from = self.next;
@@ -530,6 +612,10 @@ impl Card {
             state: *state,
             live: d.live,
             topology: d.topology,
+            cover: match canvas.four {
+                Some(_) => j.cover,
+                None => Cover::default(),
+            },
             part,
             programs: j.programs,
             links: j.links.to_vec(),
@@ -560,7 +646,9 @@ impl Card {
         for t in j.textures {
             for_card(t.0, false);
         }
-        for_card(j.into.color.0, true);
+        if let Some(c) = j.into.color {
+            for_card(c.0, true);
+        }
         if let Some(d) = j.into.depth {
             for_card(d, true);
         }
@@ -583,7 +671,7 @@ impl Card {
         }
         // Mostly this is all.
         let mut done = 0;
-        let mut why = self.order(memory, n, &mut done);
+        let mut why = self.order(memory, n, whose.len(), &mut done);
         if done < whose.len() {
             let words: Vec<u32> = letter.words().collect();
             let Ok(Some((_, works))) = shared::read(&words, memory.len()) else {
@@ -602,7 +690,7 @@ impl Card {
                         for (to, v) in memory.iter_mut().zip(some.words()) {
                             (*to, n) = (v, n + 1);
                         }
-                        why = self.order(memory, n, &mut done);
+                        why = self.order(memory, n, some.count(), &mut done);
                         // Neither done nor refused: only so often.
                         busy = if done == before { busy + 1 } else { 0 };
                         if busy == 4 {
@@ -614,11 +702,11 @@ impl Card {
                         say_all(&format!("the card leaves a draw to the processor: {what}"));
                         // SAFETY: a pipeline lives until the program lets go
                         // of it, not before all it asked for is done.
-                        let refused = unsafe { &*(whose[done] as *const AtomicBool) };
-                        refused.store(true, Ordering::Release);
+                        let refused = unsafe { &*(whose[done] as *const Refused) };
+                        refused.set(meter::count(Kind::Here, &what));
                         why = Ok(None);
                     }
-                    Err(()) => {}
+                    Err(()) => drop(meter::count(Kind::Here, GONE)),
                 }
                 self.here(area, canvas, w);
                 self.drawn[1] += 1;
@@ -639,12 +727,14 @@ impl Card {
         }
     }
 
-    /// The order in the first `n` words. Counts what was done; then why the
-    /// next was not, if there is a reason. An error: never again.
+    /// The order in the first `n` words, of `draws` draws. Counts what was
+    /// done; then why the next was not, if there is a reason. An error:
+    /// never again.
     fn order(
         &mut self,
         memory: &mut [u32],
         n: usize,
+        draws: usize,
         done: &mut usize,
     ) -> Result<Option<String>, ()> {
         if self.off {
@@ -656,9 +746,19 @@ impl Card {
         if let Some(r) = &reply {
             *done += r.done;
             self.drawn[0] += r.done as u64;
+            meter::order(r.done);
+            if r.done < draws && r.why.is_empty() {
+                meter::count(
+                    Kind::Note,
+                    "an order cut short for time, the rest asked again",
+                );
+            }
         }
         match (ran, reply) {
-            (Err(No::Busy), None) => Ok(None),
+            (Err(No::Busy), None) => {
+                meter::count(Kind::Note, "the card was busy, asked again");
+                Ok(None)
+            }
             // It took such orders at the start, and does no more.
             (Err(_), _) => {
                 self.gone();
@@ -673,22 +773,20 @@ impl Card {
             say_all("the graphics card draws no more, the processor goes on");
         }
         self.off = true;
+        OFF.store(true, Ordering::Relaxed);
     }
 
     /// One draw by the processor on pictures the card had.
     fn here(&mut self, area: &Area, c: Canvas, w: &Work) {
         let mut one = Letter::new(c);
         let _ = one.add(w);
-        let (deep, marks) = (
-            sefar_3d::tiles::depths(c.width, c.height),
-            sefar_3d::tiles::stencils(c.width, c.height),
-        );
-        let mut all = vec![(c.color, (c.pitch * c.height) as usize)];
+        let (deep, marks) = (c.depths(), c.stencils());
+        let mut all = vec![(c.color, c.color_words())];
         all.extend(c.depth.map(|at| (at, (deep.0 * deep.1 / 4) as usize)));
         all.extend(c.stencil.map(|at| (at, (marks.0 * marks.1 / 4) as usize)));
         let looked = w.textures.iter().map(|(t, _)| {
             let deep = sefar_3d::tiles::depths(t.width, t.height);
-            let words = match t.look.depth {
+            let words = match t.look.depth || t.tiled {
                 true => (deep.0 * deep.1 / 4) as usize,
                 false => t.words(),
             };
@@ -704,6 +802,7 @@ impl Card {
         }
         let r = self.by.run(memory, n);
         if !r.why.is_empty() {
+            meter::count(Kind::Never, &r.why);
             say_all(&format!("nor does the processor: {}", r.why));
         }
         for (at, words) in all {
@@ -721,7 +820,7 @@ pub struct Clear {
 }
 /// Clear a part of what is drawn into, as a draw over all of it.
 pub fn clear(into: Goal, area: sefar_3d::Area, c: &Clear) -> bool {
-    static REFUSED: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
+    static REFUSED: [Refused; 4] = [const { Refused::new() }; 4];
     static PROGRAMS: OnceLock<[Vec<u32>; 3]> = OnceLock::new();
     if !on() {
         return false;
@@ -760,8 +859,7 @@ pub fn clear(into: Goal, area: sefar_3d::Area, c: &Clear) -> bool {
         .flat_map(|(x, y)| [*x, *y, 0.5, 1.0].into_iter().chain(color))
         .flat_map(|v| v.to_le_bytes())
         .collect();
-    let (i, _, level) = into.color;
-    let (w, h) = i.layout.size(level);
+    let (w, h) = into.size();
     let one = Draw {
         topology: Topology::Triangles,
         vertices: &[],
@@ -784,19 +882,125 @@ pub fn clear(into: Goal, area: sefar_3d::Area, c: &Clear) -> bool {
         offset: n * 16,
         format: Format::Float(4),
     });
-    draw(&Job {
+    let left = draw(&Job {
         into,
         programs: [vertex, pixel],
         links: &[0, 1, 2, 3],
         stride: 32,
         attributes: &attributes,
         state,
+        cover: Cover::default(),
         draw: &one,
         vertices: &vertices,
         order: None,
         textures: &[],
         uniforms: [Vec::new(), Vec::new()],
         refused: &REFUSED[kind],
-    })
-    .is_ok()
+    });
+    if let Err(why) = left {
+        drawn_here(why);
+    }
+    left.is_ok()
+}
+
+/// A picture put over a part of another, as a draw, its samples together.
+/// `moved`: how far on in `from` a pixel is. `order`: what of a texel is
+/// red, green, blue and opacity.
+pub fn over(
+    into: (&Image, u32, u32),
+    area: sefar_3d::Area,
+    from: &Image,
+    moved: (i32, i32),
+    order: [u8; 4],
+) -> bool {
+    static REFUSED: [Refused; 2] = [const { Refused::new() }; 2];
+    static PROGRAMS: OnceLock<[Vec<u32>; 3]> = OnceLock::new();
+    let (Some(at), Some(color)) = (place(from.span().0), from.color()) else {
+        return false;
+    };
+    if from.four && !from.tiled() || core::ptr::eq(from, into.0) || gone() {
+        return false;
+    }
+    let (w, h) = (from.layout.width, from.layout.height);
+    let (pitch, lines) = sefar_3d::tiles::depths(w, h);
+    let one = |sample: u32| wire::Stored {
+        width: w,
+        height: h,
+        look: sefar_3d::Look {
+            rgba: !color.blue_first,
+            ..sefar_3d::Look::default()
+        },
+        at: at + (pitch * lines / 4 * sample) as usize,
+        levels: 1,
+        cube: false,
+        tiled: from.four,
+    };
+    let textures: Vec<_> = (0..from.samples()).map(|n| (from, one(n), order)).collect();
+    let (wide, high) = into.0.layout.size(into.2);
+    let across = |at: u32| (at as f32 + moved.0 as f32) / w as f32;
+    let down = |at: u32| (at as f32 + moved.1 as f32) / h as f32;
+    let corners = [(-1.0, -1.0, 0, 0), (3.0, -1.0, 2, 0), (-1.0, 3.0f32, 0, 2)];
+    let vertices: Vec<u8> = corners
+        .iter()
+        .flat_map(|(x, y, a, b)| [*x, *y, 0.5, 1.0, across(a * wide), down(b * high), 0.0, 1.0])
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let draw_ = Draw {
+        topology: Topology::Triangles,
+        vertices: &[],
+        indices: sefar_3d::Indices::None { first: 0 },
+        count: 3,
+        uniforms: &[],
+        textures: &[],
+        viewport: (0, 0, wide, high),
+        scissor: Some(area),
+        live: Live::default(),
+    };
+    let [vertex, one, four] = PROGRAMS.get_or_init(|| {
+        let [vertex, ..] = sefar_3d::plain_programs();
+        [vertex, sefar_3d::together(1), sefar_3d::together(4)]
+    });
+    let attributes = [0, 1].map(|n| Attribute {
+        location: n,
+        offset: n * 16,
+        format: Format::Float(4),
+    });
+    let left = draw(&Job {
+        into: Goal {
+            color: Some(into),
+            depth: None,
+        },
+        programs: [vertex, if from.four { four } else { one }],
+        links: &[0, 1, 2, 3],
+        stride: 32,
+        attributes: &attributes,
+        state: State::default(),
+        cover: Cover::default(),
+        draw: &draw_,
+        vertices: &vertices,
+        order: None,
+        textures: &textures,
+        uniforms: [Vec::new(), Vec::new()],
+        refused: &REFUSED[usize::from(from.four)],
+    });
+    left.is_ok()
+}
+
+/// The processor's own work on pictures the card may have drawn.
+pub fn copies(what: &str) {
+    if on() {
+        meter::count(Kind::Copy, what);
+    }
+}
+
+static OFF: AtomicBool = AtomicBool::new(false);
+/// How the card does, in a word, without asking for it or waiting for it.
+#[cfg(any(sefar_front, test))]
+pub fn state() -> &'static str {
+    match AREA.get() {
+        None => "unused",
+        Some(None) => "none",
+        Some(Some(_)) if OFF.load(Ordering::Relaxed) => "gone",
+        Some(Some(_)) => "on",
+    }
 }

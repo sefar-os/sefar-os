@@ -16,6 +16,7 @@ mod card;
 mod format;
 #[cfg(sefar_front)]
 mod front;
+mod meter;
 mod object;
 mod paint;
 mod record;

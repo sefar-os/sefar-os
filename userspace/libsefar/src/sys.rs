@@ -69,6 +69,8 @@ pub mod nr {
     pub const SYSTEM_UPDATE: u64 = 90;
     pub const CONFIG_LOAD: u64 = 91;
     pub const EJECT: u64 = 92;
+    pub const INPUT_WAIT: u64 = 93;
+    pub const SPAWN_LIMITED: u64 = 94;
     pub const AGENT_BEGIN: u64 = 58;
     pub const UNDO_LIST: u64 = 59;
     pub const UNDO: u64 = 60;
@@ -239,6 +241,20 @@ pub fn sleep_ms(ms: u64) {
     syscall(nr::SLEEP_MS, [ms, 0, 0, 0, 0, 0]);
 }
 
+/// Start an installed app with a capability ceiling and no inherited descriptors.
+pub fn spawn_limited(path: &str, id: &str, keep: u64) -> Result<u64> {
+    check(syscall(
+        nr::SPAWN_LIMITED,
+        [
+            path.as_ptr() as u64,
+            path.len() as u64,
+            id.as_ptr() as u64,
+            id.len() as u64,
+            keep,
+            0,
+        ],
+    ))
+}
 /// Start `path` with `args` (args[0] is the program name by convention).
 pub fn spawn(path: &str, args: &[&str], stdin: u64, stdout: u64) -> Result<u64> {
     let mut packed = Vec::new();
@@ -554,6 +570,12 @@ pub struct Event {
     pub c: i32,
 }
 
+/// Wait for input as the display owner for up to 250 milliseconds.
+pub fn input_wait(ms: u64) {
+    if check(syscall(nr::INPUT_WAIT, [ms, 0, 0, 0, 0, 0])).is_err() {
+        sleep_ms(10);
+    }
+}
 /// Non-blocking: fill `buf` with pending events, return how many.
 pub fn input_poll(buf: &mut [Event]) -> usize {
     check(syscall(

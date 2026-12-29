@@ -152,6 +152,7 @@ fn reaper_loop() {
     loop {
         let dead = core::mem::take(&mut *GRAVE.lock());
         drop(dead);
+        crate::fs::demand::trim_idle();
         nap_wakeable(tick_after(100));
     }
 }
@@ -350,7 +351,9 @@ pub fn schedule() {
 
         let cur = s.current[c];
         let cur_state = s.threads[&cur].state;
-        if cur_state == State::Running && cur != s.idle[c] {
+        // If nobody else can run, keep the current thread in place.
+        // Deadline rearming and TLB maintenance still run on every tick.
+        if !s.ready.is_empty() && cur_state == State::Running && cur != s.idle[c] {
             s.threads.get_mut(&cur).unwrap().state = State::Ready;
             s.ready.push_back(cur);
         }
@@ -365,11 +368,13 @@ pub fn schedule() {
             None if cur_state == State::Running => cur,
             None => s.idle[c],
         };
+        // Even a reselected current thread may have been marked Ready
+        // during a concurrent wakeup or by the enqueue above.
         s.threads.get_mut(&next).unwrap().state = State::Running;
         // This CPU runs one of those whose time has come; idle ones would
         // find the others only at their next tick.
         if woken > 0 && !s.ready.is_empty() {
-            kick_idle(s, woken);
+            kick_idle(s, woken.min(s.ready.len()));
         }
         if s.next_scan != u64::MAX {
             crate::arch::apic::look_at(c, now, s.next_scan);
@@ -509,6 +514,11 @@ pub fn yield_now() {
 /// Called by the timer interrupt after EOI. `tick`: 10 ms have passed on
 /// this CPU; else it only comes for a wait that ends between two ticks.
 pub fn on_timer(tick: bool) {
+    // Drop may run under SCHED. Deliver close notifications here instead,
+    // outside that lock, even when epoll can otherwise sleep much longer.
+    if tick && IO_DEFERRED.load(Ordering::Acquire) && IO_DEFERRED.swap(false, Ordering::AcqRel) {
+        IO_WAITERS.wake_all();
+    }
     if !tick {
         stats::SHOTS.inc();
     } else {
@@ -522,6 +532,27 @@ pub fn on_timer(tick: bool) {
             if let Some(p) = thread.and_then(|t| t.process.as_ref()) {
                 p.ticks.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             }
+        }
+        // Idle or running alone: no preemption target. Still acknowledge
+        // TLB requests and arm the next deadline. Never skip a blocked
+        // or already requeued thread during a wake/sleep transition.
+        let now = crate::time::uptime_us();
+        if s.ready.is_empty()
+            && now < s.next_scan
+            && s.threads
+                .get(&s.current[c])
+                .is_some_and(|t| t.state == State::Running)
+        {
+            crate::memory::tlb::on_schedule(c);
+            if s.next_scan != u64::MAX {
+                crate::arch::apic::look_at(c, now, s.next_scan);
+            }
+            if s.current[c] == s.idle[c] {
+                stats::IDLE_FAST.inc();
+            } else {
+                stats::SOLO_FAST.inc();
+            }
+            return;
         }
     }
     schedule();
@@ -627,6 +658,7 @@ fn kick_idle(s: &Scheduler, n: usize) {
 /// connection queued. Waiters read it before checking their descriptors
 /// and sleep only if it has not moved since (see [`io_wait`]).
 static IO_SEQ: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static IO_DEFERRED: AtomicBool = AtomicBool::new(false);
 static IO_WAITERS: WaitQueue = WaitQueue::new();
 
 /// The current I/O event count, read before checking whether a wait is
@@ -648,6 +680,7 @@ pub fn io_event() {
 /// reference to its process). Waiters see it within a tick.
 pub fn io_event_quiet() {
     IO_SEQ.fetch_add(1, Ordering::SeqCst);
+    IO_DEFERRED.store(true, Ordering::Release);
 }
 
 /// Sleep until the next I/O event after `seq` was read, or at most until
@@ -739,16 +772,17 @@ impl WaitQueue {
             return;
         }
         let mut s = SCHED.lock();
+        let mut woke = 0;
         for id in waiters {
             if let Some(t) = s.threads.get_mut(&id)
                 && matches!(t.state, State::Sleeping { .. })
             {
                 t.state = State::Ready;
                 s.ready.push_back(id);
+                woke += 1;
             }
         }
-        let n = s.ready.len();
-        kick_idle(&s, n);
+        kick_idle(&s, woke);
     }
 }
 

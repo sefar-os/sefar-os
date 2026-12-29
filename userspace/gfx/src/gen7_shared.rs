@@ -11,7 +11,10 @@
 //! draws that are done stay done: the answer says how many.
 use super::super::three::{
     Vertices,
-    rest::{self, Rest},
+    rest::{
+        self, Rest,
+        four::{self, Told},
+    },
 };
 use super::*;
 use sefar_3d::{
@@ -78,7 +81,8 @@ impl Engine {
             Err(what) => why = what,
         }
         let most = self.apps.most_pixels as u32;
-        let answer = shared::reply(done, self.rest.tiles.turned, most, why);
+        let four = self.rest.four.told();
+        let answer = shared::reply(done, self.rest.tiles.turned, four, most, why);
         let line = Rect {
             x: 0,
             y: 0,
@@ -105,6 +109,9 @@ impl Engine {
         if c.turned != self.rest.tiles.turned {
             return (0, "depths that lie another way", Ok(()));
         }
+        if c.four.is_some() && c.four != self.rest.four.told() {
+            return (0, four::NAMES[four::EDGES], Ok(()));
+        }
         if c.width as usize * c.height as usize > self.apps.most_pixels {
             return (0, "a picture this large", Ok(()));
         }
@@ -122,7 +129,7 @@ impl Engine {
             if !ready.is_empty() && late(io) {
                 break;
             }
-            match self.look_at(o, w) {
+            match self.look_at(o, w, c.four.is_some()) {
                 Ok(r) => ready.push(r),
                 Err(what) => {
                     why = what;
@@ -151,7 +158,7 @@ impl Engine {
         }
         let here = |at: usize| SHARED_AT + at as u32 * 4;
         // Told twice as long as they are, unless this card is another.
-        let line = sefar_3d::tiles::stencils(c.width, c.height).0;
+        let line = c.stencils().0;
         let line = if self.rest.tiles.half { line } else { line * 2 };
         let place = Place {
             work: WORK,
@@ -165,6 +172,7 @@ impl Engine {
             rgba: c.rgba,
             w: c.width,
             h: c.height,
+            four: None,
         };
         let ring = Ring {
             limit_us: PATIENCE_US,
@@ -173,7 +181,7 @@ impl Engine {
         let (before, near, crew) = (self.restarts, self.near, self.apps.crew);
         let (made, shaped) = (&o.made, &o.shaped);
         let mut done = 0;
-        let ended = self.inside(io, ring, o.space, |e, io| {
+        let ended = self.inside(io, ring, o.space, |e, io, ring| {
             let ahead = e.ahead.take();
             for r in &ready {
                 if done != 0 && io.now().wrapping_sub(began) >= TOGETHER_US {
@@ -181,7 +189,10 @@ impl Engine {
                 }
                 let (w, given) = (&r.work, &r.work.uniforms);
                 let picture = Picture {
-                    place,
+                    place: Place {
+                        four: c.four.map(|_| w.cover.mask),
+                        ..place
+                    },
                     state: &w.state,
                     live: w.live,
                     topology: w.topology,
@@ -214,9 +225,7 @@ impl Engine {
                     why = what;
                     break;
                 }
-                if !wait(io, WAKE_MODE, 32, 32) {
-                    return Err("the render engine cannot be kept awake");
-                }
+                may_draw(io)?;
                 let serial = e.next()?;
                 let words = picture.put(io, ahead, serial);
                 let ran = ring.run(io, words, serial, &mut e.now);
@@ -263,13 +272,31 @@ impl Engine {
     }
 
     /// Whether the card can do this draw, and its programs, made now unless
-    /// `o` has them from before.
-    fn look_at<'a>(&self, o: &mut Owner, w: Work<'a>) -> Result<Ready<'a>, &'static str> {
+    /// `o` has them from before. `samples`: there are four of a pixel.
+    fn look_at<'a>(
+        &self,
+        o: &mut Owner,
+        w: Work<'a>,
+        samples: bool,
+    ) -> Result<Ready<'a>, &'static str> {
         let all = needs(&w).into_iter().zip(self.rest.right).zip(rest::NAMES);
         if let Some((_, name)) = { all }.find(|((needs, right), _)| *needs && !right) {
             return Err(name);
         }
+        let right = self.rest.four.right;
+        if samples {
+            let all = four::needs(&w).into_iter().zip(right).zip(four::NAMES);
+            if let Some((_, name)) = { all }.find(|((needs, right), _)| *needs && !right) {
+                return Err(name);
+            }
+            if w.cover.by_opacity || w.cover.opaque {
+                return Err("samples covered by opacity");
+            }
+        }
         let textures: Vec<wire::Stored> = w.textures.iter().map(|t| t.0).collect();
+        if textures.iter().any(|t| t.tiled) && !right[four::TOGETHER] {
+            return Err(four::NAMES[four::TOGETHER]);
+        }
         if let Some(what) = More::asked(&w.state, true, &textures).beyond(self.apps.more) {
             return Err(what);
         }
@@ -300,6 +327,9 @@ impl Engine {
         }
         if let Some(what) = kernel.uses.beyond(self.apps.uses) {
             return Err(what);
+        }
+        if samples && kernel.kills && !right[four::HOLES] {
+            return Err(four::NAMES[four::HOLES]);
         }
         let points = w.topology == Topology::Points;
         let how = (points, kernel.groups);
@@ -343,7 +373,7 @@ impl Engine {
         bank: usize,
         say: &mut dyn FnMut(Arguments),
     ) -> Done<bool> {
-        let Rest { right, tiles } = self.rest;
+        let Rest { right, tiles, .. } = self.rest;
         let mut memory = vec![0; TEST_BYTES[1] as usize / 4];
         let start = io.now();
         let mut good = 0;
@@ -356,6 +386,7 @@ impl Engine {
                     run: Box::new(|own, words| self.order_from(io, bank, own, words)),
                     rgba,
                     turned: tiles.turned,
+                    tiled: false,
                     why: Default::default(),
                 };
                 let got = row.draw(&mut near);
@@ -389,6 +420,7 @@ impl Engine {
             run: Box::new(|own, words| self.order_from(io, bank, own, words)),
             rgba: false,
             turned: tiles.turned,
+            tiled: false,
             why: Default::default(),
         };
         let mut color = vec![0; three::PIXELS];
@@ -411,6 +443,51 @@ impl Engine {
             }
         ));
         Ok(ended.is_ok())
+    }
+
+    /// Four samples a pixel ([`four`]), last of all: whatever comes out, all
+    /// else is as it was before.
+    pub(in super::super) fn try_four<D: Io>(
+        &mut self,
+        io: &mut D,
+        bank: usize,
+        say: &mut dyn FnMut(Arguments),
+    ) {
+        let was = (self.apps.crew, self.pace.steady, self.restarts);
+        let stuck = core::mem::take(&mut self.apps.stuck_shared);
+        let mut memory = vec![0; TEST_BYTES[1] as usize / 4];
+        let start = io.now();
+        let told = Told::default();
+        let mut near = shared::Near {
+            memory: &mut memory,
+            rgba: false,
+            turned: self.rest.tiles.turned,
+            tiled: false,
+            why: Default::default(),
+            run: Box::new(|own, words| {
+                self.rest.four = told.takes.get();
+                let done = self.order_from(io, bank, own, words);
+                let stuck = self.apps.stuck_shared != 0 || !self.works();
+                told.stuck.set(told.stuck.get() || stuck);
+                done
+            }),
+        };
+        let found = four::try_all(&mut near, &told, say);
+        drop(near);
+        self.rest.four = found.unwrap_or_default();
+        self.apps.stuck_shared = stuck;
+        if self.works() {
+            (self.apps.crew, self.pace.steady, self.restarts) = was;
+        }
+        say(format_args!(
+            "four samples: {}, {} us with everything",
+            match (found, self.rest.four.told()) {
+                (Err(why), _) => why,
+                (_, None) => "not used",
+                _ => "used",
+            },
+            io.now().wrapping_sub(start)
+        ));
     }
 
     fn order_from<D: Io>(

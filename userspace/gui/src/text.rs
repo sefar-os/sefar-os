@@ -33,7 +33,20 @@ pub enum Style {
     Heading = 5,
 }
 
+// Only the desktop supplies the additional faces. Applications keep their
+// original atlas. Measurements and drawing capture the same immutable data.
+static READING: libsefar::thread::Mutex<Option<(&'static [u8], usize)>> =
+    libsefar::thread::Mutex::new(None);
+
+pub fn reading_font(atlas: &'static [u8], level: usize) {
+    *READING.lock() = match level {
+        1..=3 => Some((atlas, (level - 1) * 4)),
+        _ => None,
+    };
+}
+
 struct Face {
+    data: &'static [u8],
     asc: i32,
     line: i32,
     table: usize,
@@ -42,12 +55,21 @@ struct Face {
 
 fn face(st: Style) -> Face {
     let mut p = 5;
-    for i in 0..DATA[4] as usize {
-        let count = u32::from_le_bytes(DATA[p + 4..p + 8].try_into().unwrap()) as usize;
-        if i == st as usize {
+    let mut slot = st as usize;
+    let mut data = DATA;
+    if matches!(st, Style::Body | Style::Strong | Style::Small)
+        && let Some((atlas, offset)) = *READING.lock()
+    {
+        data = atlas;
+        slot += offset;
+    }
+    for i in 0..data[4] as usize {
+        let count = u32::from_le_bytes(data[p + 4..p + 8].try_into().unwrap()) as usize;
+        if i == slot {
             return Face {
-                asc: DATA[p + 1] as i32,
-                line: DATA[p + 3] as i32,
+                data,
+                asc: data[p + 1] as i32,
+                line: data[p + 3] as i32,
                 table: p + 8,
                 count,
             };
@@ -71,7 +93,7 @@ fn find(f: &Face, key: u32) -> Option<Glyph> {
     let (mut lo, mut hi) = (0, f.count);
     while lo < hi {
         let mid = (lo + hi) / 2;
-        let e = &DATA[f.table + mid * 14..][..14];
+        let e = &f.data[f.table + mid * 14..][..14];
         let k = u32::from_le_bytes(e[0..4].try_into().unwrap());
         if k == key {
             return Some(Glyph {
@@ -92,6 +114,9 @@ fn find(f: &Face, key: u32) -> Option<Glyph> {
     None
 }
 
+/// The box drawn for a letter the font has not.
+const MISSING: u32 = 0xFFFD;
+
 fn glyph(f: &Face, key: u32) -> Glyph {
     // A tab is as wide as four spaces; marks of direction and the like
     // take no room.
@@ -106,8 +131,11 @@ fn glyph(f: &Face, key: u32) -> Glyph {
             off: 0,
         };
     }
+    // The narrow space of French numbers is as the other one here.
+    let key = if key == 0x202F { 0xA0 } else { key };
     find(f, key)
         .or_else(|| find(f, key & 0x1F_FFFF))
+        .or_else(|| find(f, MISSING))
         .or_else(|| find(f, '?' as u32))
         .expect("font has '?'")
 }
@@ -130,12 +158,12 @@ fn is_arabic(c: char) -> bool {
 fn right_joining(c: u32) -> bool {
     matches!(
         c,
-        0x622..=0x625 | 0x627 | 0x629 | 0x62F..=0x632 | 0x648 | 0x649
+        0x622..=0x625 | 0x627 | 0x629 | 0x62F..=0x632 | 0x648 | 0x649 | 0x671
     )
 }
 
 fn joins(c: u32) -> bool {
-    matches!(c, 0x622..=0x63A | 0x640..=0x64A)
+    matches!(c, 0x622..=0x63A | 0x640..=0x64A | 0x671 | 0x6A4)
 }
 
 fn dual_joining(c: u32) -> bool {
@@ -210,6 +238,11 @@ pub fn is_rtl(s: &str) -> bool {
         == Some(Dir::R)
 }
 
+/// A space, or one that does not break a line (in numbers).
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\u{A0}' | '\u{202F}')
+}
+
 /// One glyph of a line: the bytes of the text it stands for, and whether it
 /// is read right to left.
 struct Placed {
@@ -255,8 +288,8 @@ fn placed(s: &str) -> Vec<Placed> {
         }
         // Punctuation touching a word (like "/etc" or "done:") goes with
         // that word when a space is on its other side.
-        let space = |j: Option<usize>| j.is_none_or(|j| chars.get(j).is_none_or(|c| *c == ' '));
-        if chars[i] != ' ' && !(opens && base == Dir::R) {
+        let space = |j: Option<usize>| j.is_none_or(|j| chars.get(j).is_none_or(|c| is_space(*c)));
+        if !is_space(chars[i]) && !(opens && base == Dir::R) {
             let next = chars.get(i + 1).map(|_| raw[i + 1]);
             let prev = if i > 0 { Some(raw[i - 1]) } else { None };
             if let Some(d) = next.filter(|d| *d != Dir::N)
@@ -511,7 +544,7 @@ impl Canvas {
                 }
                 for col in 0..g.w {
                     let px = gx + col;
-                    let a = DATA[g.off + (row * g.w + col) as usize] as u32;
+                    let a = f.data[g.off + (row * g.w + col) as usize] as u32;
                     if a == 0 || !self.clip.contains(px, py) {
                         continue;
                     }

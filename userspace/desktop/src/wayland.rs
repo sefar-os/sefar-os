@@ -89,9 +89,13 @@ const GLOBALS: [(u32, &str, u32); 12] = [
 /// For the programs the desktop started isolated (documents.rs) only, no
 /// other sees it: the file the person opened, and saving it. Requests:
 /// 1 open, 2 save(size)+fd, 3 save_as(size, name)+fd, 4 show(index),
-/// 5 peek(index), 6 changed(on), 7 fresh. Events: 0 document(name, flags,
-/// index, count, there)+fd, 1 saved(how, name), 2 peek(index, there)+fd.
-const DOCUMENT: (u32, &str, u32) = (12, "sefar_document_v1", 1);
+/// 5 peek(index), 6 changed(on), 7 fresh, 8 copy(size)+fd (a picture), and
+/// since version 2: 9 export(size, name)+fd (a copy beside the file it has),
+/// 10 draft(size)+fd (a safety copy; size 0: not needed any more). Events:
+/// 0 document(name, flags, index, count, there)+fd, 1 saved(how, name),
+/// 2 peek(index, there)+fd; since version 2: 3 draft(time)+fd (a safety copy
+/// left by a crash).
+const DOCUMENT: (u32, &str, u32) = (12, "sefar_document_v1", 2);
 /// org_kde_kwin_server_decoration mode, and zxdg_toplevel_decoration_v1
 /// mode: both use 2 for "the compositor draws the frame".
 const DECO_SERVER: u32 = 2;
@@ -152,6 +156,10 @@ pub enum Ask {
     Peek(u32),
     Changed(bool),
     Fresh,
+    /// A copy, of another kind perhaps: its own file stays the one it has.
+    Export(Option<Vec<u8>>, String),
+    /// A safety copy of what is not saved yet; None: not needed any more.
+    Draft(Option<Vec<u8>>),
 }
 
 /// The most an isolated program may save.
@@ -788,6 +796,11 @@ impl Server {
     /// What became of saving: 0 done, 1 failed, 2 the person said no.
     pub fn give_saved(&mut self, client: u32, how: u32, name: &str) {
         self.tell(client, 1, &[A::U(how), A::S(name)], None);
+    }
+
+    /// The safety copy left of what it works on, made at `time` ("2026-12-27 14:32").
+    pub fn give_draft(&mut self, client: u32, time: &str, fd: u64) {
+        self.tell(client, 3, &[A::S(time)], Some(fd));
     }
 
     /// One of the files beside a program's file, as it asked.
@@ -1485,17 +1498,19 @@ impl Server {
             (K::Document, _) => {
                 let ask = match op {
                     1 => Ask::Open,
-                    2 | 3 => {
+                    2 | 3 | 9 | 10 => {
                         let size = a.u() as usize;
-                        let name = if op == 3 { a.s() } else { String::new() };
+                        let named = matches!(op, 3 | 9);
+                        let name = if named { a.s() } else { String::new() };
                         let Some(fd) = c.fds.pop_front() else {
                             return c.error(id, ERR_INVALID_METHOD, "no descriptor with save");
                         };
                         let data = copy_shared(fd, size);
-                        if op == 2 {
-                            Ask::Save(data)
-                        } else {
-                            Ask::SaveAs(data, name)
+                        match op {
+                            2 => Ask::Save(data),
+                            3 => Ask::SaveAs(data, name),
+                            9 => Ask::Export(data, name),
+                            _ => Ask::Draft(data.filter(|d| !d.is_empty())),
                         }
                     }
                     4 => Ask::Show(a.u()),

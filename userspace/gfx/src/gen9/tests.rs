@@ -8,22 +8,33 @@
 //! real card.
 use super::{
     copy::{self, *},
+    gen7::tests::{HashMap, Lines},
     pointer,
     screen::Screen,
     *,
 };
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-};
+use copy::card::{PAGES as OWN_PAGES, apps};
+use std::cell::{Cell, RefCell};
 
 #[path = "draw_tests.rs"]
 mod drawing;
+#[path = "private_tests.rs"]
+mod private;
+#[path = "programs_model.rs"]
+pub mod programs;
 
 const FRAME: u64 = 16_667;
 const KEPT: (u64, u64) = (0x8b80_0000, 0x8f80_0000);
-/// Above 4 GiB: entries are 64 bits wide here.
-const OURS: u64 = 0x1_2340_0000;
+/// Pages of the tests with programs.
+pub const PICTURES: u64 = 0x30_0000;
+/// For programs that draw: tables, work, depths, and the memory of each.
+pub const SPACES_AT: u64 = 0x2000_0000;
+pub const WORK_AT: u64 = 0x2100_0000;
+pub const DEPTHS_AT: u64 = 0x2200_0000;
+pub const OWNED: u64 = 0x3000_0000;
+/// Where the kernel gives a card its pages: below 4 GiB. What programs of
+/// the desktop own lies above: entries are 64 bits wide here.
+const OURS: u64 = 0x5340_0000;
 const BANK_AT: [u64; 2] = [0x2_1000_0000, 0x3_5000_0000];
 const RING: u32 = 0x2_2000;
 const ASLEEP: u32 = 0;
@@ -175,42 +186,165 @@ impl Display {
 }
 
 #[derive(Default)]
-struct Card {
-    regs: HashMap<u32, u32>,
+pub struct Card {
+    pub regs: HashMap<u32, u32>,
     display: RefCell<Display>,
     table: HashMap<u32, u64>,
     /// Addresses the blitter remembers until it is told to forget.
     remembered: HashMap<u32, u64>,
-    memory: HashMap<u64, [u32; 1024]>,
-    cached: RefCell<HashMap<(usize, usize), u32>>,
-    time: Cell<u64>,
+    pub memory: HashMap<u64, [u32; 1024]>,
+    /// Words of the driver's own pages that are not in memory yet.
+    cached: RefCell<HashMap<usize, Box<[Option<u32>; 1024]>>>,
+    pub time: Cell<u64>,
     /// Time a register write takes.
     write_us: u64,
     /// Card address ranges the kernel gave.
-    given: Vec<(u64, u64)>,
-    stopped: usize,
+    pub given: Vec<(u64, u64)>,
+    last_given: Cell<usize>,
+    pub stopped: usize,
     jobs: usize,
-    flushed: Vec<(usize, Rect)>,
+    pub flushed: Vec<(usize, Rect)>,
     hang: bool,
     wrong_pixel: Option<u32>,
     /// The same for the render engine.
     hang_drawing: bool,
     /// Then the blitter hangs too, until the render engine is reset.
     hang_spreads: bool,
-    resets: u32,
+    /// Resets of the render engine.
+    pub restarts: Vec<u32>,
     wrong_tint: Option<u32>,
     stuck: Vec<u32>,
     /// Requests to wake that go unanswered, per domain.
     deaf: [u32; 3],
     /// Bit 2 of the fence's address is part of it.
     long_fence: bool,
+    /// The private directories that count now, and what was remembered of
+    /// their entries.
+    private: Option<[u64; 4]>,
+    /// The private tables that were on last.
+    last_private: Option<[u64; 4]>,
+    private_remembered: HashMap<u32, u64>,
+    pub ill: Ill,
+    /// Which halves were written since the last load, and what was loaded
+    /// first of all.
+    halves: u32,
+    first: Option<[u64; 4]>,
+    /// Until the next reset.
+    hang_now: bool,
+    /// Nothing is drawn before the engine has a place for its state.
+    pub needs_context: bool,
+    pub marks: RefCell<Vec<String>>,
+    /// What it was told of failures.
+    pub told: RefCell<Vec<Told>>,
+    /// The engine allowed to sleep while it was busy.
+    pub dropped: usize,
+    /// After so many private draws, those only hang.
+    pub patience: Option<u32>,
+    /// It never forgets a private address.
+    pub remembers: bool,
+    /// This pixel of private draws comes out wrong.
+    pub wrong_inside: Option<u32>,
+    /// Words of programs' banks in the CPU's caches, which no engine sees.
+    lines: RefCell<Lines>,
+    /// Of the flushes of those banks this one is left out, and from there
+    /// on every so many.
+    pub skips: Option<(usize, usize)>,
+    skipped: usize,
+    /// Where the memory of programs is, for the banks after the desktop's.
+    owned: [u64; apps::MOST],
+    /// Where the pointer goes during the next jobs.
+    pub moves: Vec<(u32, u32)>,
+    /// Every list with a draw, while somebody wants them.
+    pub lists: Option<Vec<Vec<Vec<u32>>>>,
+    /// So much longer each of those takes.
+    pub pace: u64,
+    /// Draws with programs as this one does, once it is told in its words;
+    /// what it does wrong, this one does wrong.
+    art: gen7::tests::Card,
+    sent: Sent,
+}
+impl std::ops::Deref for Card {
+    type Target = gen7::tests::Card;
+    fn deref(&self) -> &Self::Target {
+        &self.art
+    }
+}
+impl std::ops::DerefMut for Card {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.art
+    }
+}
+
+pub struct Told {
+    pub step: Step,
+    pub line: String,
+}
+
+/// Everything the driver told the card, in order, as one number. With a
+/// file's name in `SEFAR_SENT` it goes there for each card
+/// (scripts/gen7-sent.sh): what the real card has drawn must not change
+/// because something was added.
+#[derive(Default)]
+struct Sent(Cell<u64>);
+impl Sent {
+    fn add(&self, words: [u64; 3]) {
+        let all = words.iter().fold(self.0.get(), |all, &w| {
+            (all.rotate_left(7) ^ w).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ all >> 41
+        });
+        self.0.set(all | 1 << 63);
+    }
+}
+impl Drop for Sent {
+    fn drop(&mut self) {
+        let (Ok(file), all @ 1..) = (std::env::var("SEFAR_SENT"), self.0.get()) else {
+            return;
+        };
+        use std::io::Write;
+        thread_local!(static CARDS: Cell<u32> = const { Cell::new(0) });
+        let n = CARDS.replace(CARDS.get() + 1);
+        let test = std::thread::current();
+        let line = format!("{} {n} {all:016x}\n", test.name().unwrap_or("?"));
+        let mut to = std::fs::File::options();
+        let mut to = to.create(true).append(true).open(file).unwrap();
+        to.write_all(line.as_bytes()).unwrap();
+    }
+}
+
+/// What can be wrong with private tables.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Ill {
+    #[default]
+    No,
+    /// The bit does not stay.
+    NoBit,
+    /// Loading by commands, or in any way, does nothing.
+    DeafCommands,
+    Deaf,
+    /// It hangs when they are loaded by commands, or in any way.
+    HangsByCommands,
+    Hangs,
+    /// The first program's table stays in use.
+    KeepsFirst,
+    /// What was remembered stays, although it is told to forget.
+    Remembers,
+    /// The shared table does not come back, but by a reset.
+    Stays,
+    /// Not even so.
+    StaysForGood,
+    /// The fence goes through the private table.
+    PrivateFence,
+    /// They count only if the engine has a place for its state.
+    NeedsContext,
 }
 
 const WAKE: [(u32, u32); 3] = [(0xa188, 0x13_0044), (0xa278, 0xd84), (0xa270, 0xd88)];
 
+/// What the render engine has of these after it slept or was started anew.
+const FORGOTTEN: [(u32, u32); 3] = [(0xc800, 0x30), (0xb020, 0x10_0000), (0x7004, 0x2980)];
+
 impl Card {
     /// The firmware's picture is on and the kernel gave our pages.
-    fn new(w: u32, h: u32) -> Self {
+    pub fn new(w: u32, h: u32) -> Self {
         Self::on(0, w, h, false)
     }
     fn on(pipe: u32, w: u32, h: u32, edp: bool) -> Self {
@@ -218,12 +352,12 @@ impl Card {
             write_us: 1,
             ..Self::default()
         };
+        c.art.near_way = 1;
         let pitch = (w * 4).next_multiple_of(64);
+        c.regs.extend(FORGOTTEN);
         c.regs.extend([
             (RING + 0x9c, 1 << 9),
             (0x209c, 1 << 9),
-            (0xc800, 0x30),
-            (0xb020, 0x10_0000),
             (0x40e0, 0x0303_0303),
             (0xcc00, 0x30),
             // Left from the firmware: a ring that never ran.
@@ -257,7 +391,7 @@ impl Card {
         c.given.push((OURS, OURS + PAGES as u64 * 4096));
         c
     }
-    fn give(&mut self, e: &mut Engine, w: u32, h: u32) {
+    pub fn give(&mut self, e: &mut Engine, w: u32, h: u32) {
         let bytes = u64::from(w * h * 4).next_multiple_of(4096);
         for (n, at) in BANK_AT.into_iter().enumerate() {
             self.given.push((at, at + bytes));
@@ -269,7 +403,7 @@ impl Card {
         d.until(self.time.get());
         d
     }
-    fn plain(&self, r: u32) -> u32 {
+    pub fn plain(&self, r: u32) -> u32 {
         self.regs.get(&r).copied().unwrap_or(0)
     }
     /// Volume 2c, RING_BUFFER_CTL: an engine whose ring is off and has
@@ -295,6 +429,103 @@ impl Card {
 
     // ---- What the blitter does ----
 
+    /// Through the private tables, from memory: volume 5, 32-bit form.
+    fn walk(&mut self, at: u32) -> Option<(u64, usize)> {
+        let top = self.private.unwrap();
+        let page = at / PAGE;
+        let mut entry = top[at as usize >> 30] | 3;
+        if let Some(&e) = self.private_remembered.get(&page) {
+            entry = e;
+        } else {
+            for shift in [21, 12] {
+                assert_eq!(entry & 3, 3, "absent or not to be written: {at:#x}");
+                assert_eq!(entry & !0x7f_ffff_f003, 0, "{entry:#x}");
+                let table = entry & !4095;
+                assert!(self.gave(table), "tables that are not ours");
+                let n = (at >> shift) as usize & 511;
+                let m = self.memory.get(&table).expect("a table never written");
+                entry = u64::from(m[n * 2 + 1]) << 32 | u64::from(m[n * 2]);
+            }
+            assert_eq!(entry & 3, 3, "absent or not to be written: {at:#x}");
+        }
+        self.private_remembered.insert(page, entry);
+        let page = entry & !4095;
+        if !self.gave(page) {
+            self.stopped += 1; // VT-d
+            return None;
+        }
+        Some((page, (at % PAGE / 4) as usize))
+    }
+    /// Is there nothing at `at` in the private tables that were on last, as
+    /// they are in memory now?
+    pub fn leads_nowhere(&mut self, at: u32) -> bool {
+        assert!(self.private.is_none());
+        self.private = self.last_private;
+        self.private_remembered.clear();
+        let [there, nowhere] = [at, 0].map(|at| self.walk(at).unwrap().0);
+        self.private_remembered.clear();
+        self.private = None;
+        there == nowhere
+    }
+    /// Memory the kernel lets the card reach.
+    fn gave(&self, page: u64) -> bool {
+        let ok = |&(a, b): &(u64, u64)| page >= a && page + 4096 <= b;
+        self.given.iter().any(ok)
+    }
+    /// Work with a private table: does the engine get stuck on it?
+    fn stuck_inside(&mut self) -> bool {
+        if self.private.is_none() {
+            return false;
+        }
+        let stuck = self.patience == Some(0);
+        self.patience = self.patience.map(|n| n.saturating_sub(1));
+        stuck
+    }
+
+    /// A directory's half is written. The lower half of the first loads
+    /// them all, and only then does the bit count.
+    fn directory(&mut self, r: u32, v: u32, by_command: bool) {
+        self.regs.insert(r, v);
+        self.halves |= 1 << ((r - 0x2270) / 4);
+        if r != 0x2270 {
+            return;
+        }
+        assert_eq!(
+            std::mem::take(&mut self.halves),
+            0xff,
+            "not all are written"
+        );
+        let half = |n: u32| u64::from(self.plain(0x2270 + n));
+        let all = [0, 8, 16, 24].map(|n| half(n + 4) << 32 | half(n));
+        assert!(all.iter().all(|d| d % 4096 == 0 && *d != 0));
+        let on = self.plain(0x229c) & 1 << 9 != 0;
+        match self.ill {
+            Ill::Deaf => return,
+            Ill::DeafCommands if by_command => return,
+            Ill::HangsByCommands if by_command && on => self.hang_now = true,
+            Ill::Hangs if on => self.hang_now = true,
+            Ill::Stays | Ill::StaysForGood if !on => return,
+            Ill::NeedsContext if self.plain(0x2180) & 1 == 0 => return,
+            _ => {}
+        }
+        let first = *self.first.get_or_insert(all);
+        let these = if self.ill == Ill::KeepsFirst {
+            first
+        } else {
+            all
+        };
+        self.private = on.then_some(these);
+        self.last_private = self.private.or(self.last_private);
+    }
+
+    fn drawn(&mut self, at: u32) -> Option<(u64, usize)> {
+        if self.private.is_some() {
+            self.walk(at)
+        } else {
+            self.translate(at)
+        }
+    }
+
     fn translate(&mut self, at: u32) -> Option<(u64, usize)> {
         let page = at / PAGE;
         let entry = match self.remembered.get(&page) {
@@ -304,8 +535,7 @@ impl Card {
         assert_eq!(entry & 1, 1, "an address without a page: {at:#x}");
         self.remembered.insert(page, entry);
         let page = entry & !4095;
-        let ok = |&(a, b): &(u64, u64)| page >= a && page + 4096 <= b;
-        if !self.given.iter().chain([&KEPT]).any(ok) {
+        if !self.gave(page) && !(KEPT.0..KEPT.1).contains(&page) {
             self.stopped += 1; // VT-d
             return None;
         }
@@ -345,9 +575,14 @@ impl Card {
         if self.hang || drawing && self.hang_drawing {
             return;
         }
+        // Always by the shared table.
         let words: Vec<u32> = (0..tail / 4).map(|i| self.read(start + i * 4)).collect();
         if drawing {
             self.render(&words);
+            if self.hang_now {
+                self.hang |= self.hang_spreads;
+                return;
+            }
         } else {
             self.commands(&words);
         }
@@ -408,15 +643,51 @@ impl Card {
 
     // ---- What a test sees ----
 
-    fn bank(&mut self, n: usize, i: u32) -> &mut u32 {
-        let page = BANK_AT[n] + u64::from(i / 1024) * 4096;
+    fn base(&self, bank: usize) -> u64 {
+        match bank.checked_sub(apps::FIRST_BANK) {
+            None => BANK_AT[bank],
+            Some(n) => self.owned[n],
+        }
+    }
+    /// The driver may touch a program's memory up to its end only.
+    fn lies_in(&self, bank: usize, word: usize) {
+        let at = self.base(bank);
+        let holds = |g: &&(u64, u64)| (g.0..g.1).contains(&at);
+        // Mostly what it was the last time.
+        let last = self.given.get(self.last_given.get()).filter(holds);
+        let all = last.unwrap_or_else(|| {
+            let n = self.given.iter().position(|g| holds(&g)).unwrap();
+            self.last_given.set(n);
+            &self.given[n]
+        });
+        assert!(at + (word as u64 + 1) * 4 <= all.1, "past the end");
+    }
+    /// The bank of a program is this memory from now on.
+    pub fn open(&mut self, bank: usize, at: u64) {
+        self.write_back(bank, 0..(16 << 20) / 4);
+        self.owned[bank - apps::FIRST_BANK] = at;
+    }
+    fn write_back(&mut self, bank: usize, words: std::ops::Range<usize>) {
+        for (word, v) in self.lines.get_mut().remove(bank, words) {
+            *self.bank(bank, word as u32) = v;
+        }
+    }
+    pub fn bank(&mut self, n: usize, i: u32) -> &mut u32 {
+        let page = self.base(n) + u64::from(i / 1024) * 4096;
         &mut self.memory.entry(page).or_insert([0; 1024])[(i % 1024) as usize]
     }
-    fn screen(&self, pitch: u32, x: u32, y: u32) -> u32 {
+    pub fn screen(&self, pitch: u32, x: u32, y: u32) -> u32 {
         let at = y * pitch + x * 4;
         self.memory
             .get(&(KEPT.0 + u64::from(at / PAGE) * 4096))
             .map_or(0, |m| m[(at % PAGE / 4) as usize])
+    }
+}
+
+impl Card {
+    /// Did the disk have a line that begins so?
+    fn was_told(&self, what: &str) -> bool {
+        self.marks.borrow().iter().any(|m| m.starts_with(what))
     }
 }
 
@@ -439,9 +710,15 @@ impl Io for Card {
     }
     fn write(&mut self, r: u32, v: u32) {
         self.time.set(self.time.get() + self.write_us);
+        self.sent.add([u64::MAX, r.into(), v.into()]);
         self.awake(r);
         if self.stuck.contains(&r) {
             return;
+        }
+        if (0x2270..0x2290).contains(&r) {
+            assert_eq!(self.plain(0x203c) & 1, 0, "directories while it runs");
+            assert_eq!(self.plain(WAKE[1].1) & 1, 1);
+            return self.directory(r, v, false);
         }
         if [RING + 0x3c, 0x203c].contains(&r) && v & 1 == 0 && self.jobs > 0 {
             let [tail, head] = [r - 12, r - 8].map(|r| self.plain(r));
@@ -456,6 +733,7 @@ impl Io for Card {
                 self.deaf[n] -= 1;
                 return;
             }
+            self.dropped += usize::from(n == 1 && v & 1 == 0 && (self.hang || self.hang_now));
             self.regs.insert(WAKE[n].1, v & 1);
             if n == 0 && v & 1 == 0 {
                 assert_eq!(self.plain(RING + 0x3c) & 1, 0, "asleep with a ring on");
@@ -463,6 +741,7 @@ impl Io for Card {
             // (The firmware's own ring is not ours to judge.)
             if n == 1 && v & 1 == 0 && self.jobs > 0 {
                 assert_eq!(self.plain(0x203c) & 1, 0, "asleep with a ring on");
+                self.regs.extend(FORGOTTEN);
             }
             return;
         }
@@ -492,8 +771,36 @@ impl Io for Card {
                 assert_eq!(self.plain(0x20d0), 3, "reset without asking");
                 self.regs.insert(0x20d0, 0);
                 self.regs.insert(0x203c, 0);
-                self.resets += 1;
+                self.regs.insert(0x2180, 0);
+                self.regs.extend(FORGOTTEN);
+                self.restarts.push(v);
                 self.hang = false;
+                self.hang_now = false;
+                if self.ill != Ill::StaysForGood {
+                    self.regs.insert(0x229c, 0);
+                    self.private = None;
+                    self.private_remembered.clear();
+                }
+            }
+            0x229c => {
+                assert_eq!(v >> 16, 1 << 9, "another bit");
+                assert_eq!(self.plain(0x203c) & 1, 0, "while it runs");
+                if self.ill != Ill::NoBit {
+                    self.regs.insert(r, v & 1 << 9);
+                }
+            }
+            0x2180 => {
+                assert_eq!((v, self.plain(0x203c) & 1), (0, 0));
+                self.regs.insert(r, 0);
+            }
+            0xd00 => {
+                assert_eq!(self.plain(r) >> 31, 0, "locked");
+                assert_eq!(v & !0xe, self.plain(r) & !0xe, "other bits");
+                self.regs.insert(r, v);
+            }
+            0x4094 => {
+                assert_eq!(v, 0);
+                self.regs.insert(r, 0);
             }
             0x40e0 | 0xcc00 | 0x2_2038 | 0x2_203c | 0x2_2034 | 0x2_2080 => {
                 self.regs.insert(r, v);
@@ -505,6 +812,44 @@ impl Io for Card {
                     self.ring(r - 0x30, v);
                 }
             }
+            0x7004 => {
+                // "The GFX pipeline must be idle", and a mask above.
+                assert_eq!(self.plain(0x203c) & 1, 0);
+                let mask = v >> 16;
+                let v = self.plain(r) & !mask | v & mask;
+                self.regs.insert(r, v);
+            }
+            // How fast it runs: awake, and never beyond the steady speed.
+            0xa008 => {
+                let can = self.plain(0x14_5998);
+                let steps = v >> 23;
+                assert!(self.plain(WAKE[0].1) & 1 != 0 && v & 0x7f_ffff == 0);
+                let [most, steady, least] = [0, 8, 16].map(|at| can >> at & 255);
+                // Steady, or halfway if that is the lowest.
+                let most = if steady == least {
+                    (most + least) / 2
+                } else {
+                    steady
+                };
+                assert!((least * 3..=most * 3).contains(&steps) && steps % 3 == 0);
+                assert!(steps == least * 3 || self.was_told("next: the clock, "));
+                use gen7::tests::Fault;
+                let deaf = match self.fault {
+                    Some(Fault::Lazy) => true,
+                    Some(Fault::Closed) => self.plain(0xa024) & 1 << 7 == 0,
+                    _ => false,
+                };
+                self.regs.insert(r, v);
+                if !deaf {
+                    self.regs.insert(0xa01c, steps << 23);
+                }
+            }
+            0xa010 | 0xa014 | 0xa024 | 0xa02c | 0xa030 | 0xa068 | 0xa06c | 0xa070 | 0xa168 => {
+                // Nobody answers an interrupt.
+                assert!(r != 0xa024 || self.plain(0xa168) == u32::MAX || v & 1 << 7 == 0);
+                assert!(self.plain(0x4_402c) == 0);
+                self.regs.insert(r, v);
+            }
             _ => panic!("nobody should write {r:#x}"),
         }
     }
@@ -512,6 +857,7 @@ impl Io for Card {
         self.table.get(&page).copied().unwrap_or(0)
     }
     fn set_entry(&mut self, page: u32, v: u64) {
+        self.sent.add([u64::MAX - 1, page.into(), v]);
         if !self.stuck.contains(&(1 << 31 | page)) {
             self.table.insert(page, v);
         }
@@ -521,28 +867,99 @@ impl Io for Card {
         self.time.get()
     }
     fn store(&mut self, page: usize, word: usize, v: u32) {
-        assert!(page < PAGES && word < 1024);
-        self.cached.borrow_mut().insert((page, word), v);
+        assert!((page < PAGES || page >= OWN_PAGES) && word < 1024);
+        let mut all = self.cached.borrow_mut();
+        let page = all.entry(page).or_insert_with(|| Box::new([None; 1024]));
+        page[word] = Some(v);
     }
     fn load(&self, page: usize, word: usize) -> u32 {
         // An unpublished word would be written back over the card's.
-        assert!(!self.cached.borrow().contains_key(&(page, word)));
-        self.memory
-            .get(&(OURS + page as u64 * 4096))
-            .map_or(0, |m| m[word])
+        let cached = self.cached.borrow();
+        assert!(cached.get(&page).is_none_or(|p| p[word].is_none()));
+        self.memory.get(&place(page)).map_or(0, |m| m[word])
     }
     fn publish(&mut self, page: usize, words: usize) {
-        for word in 0..words {
-            if let Some(v) = self.cached.borrow_mut().remove(&(page, word)) {
-                let at = OURS + page as u64 * 4096;
-                self.memory.entry(at).or_insert([0; 1024])[word] = v;
+        let Some(cached) = self.cached.get_mut().get_mut(&page) else {
+            return;
+        };
+        let there = self.memory.entry(place(page)).or_insert([0; 1024]);
+        for (word, v) in cached.iter_mut().enumerate().take(words) {
+            if let Some(v) = v.take() {
+                self.sent.add([page as u64, word as u64, v.into()]);
+                there[word] = v;
             }
         }
     }
+    fn poke(&mut self, bank: usize, word: usize, v: u32) {
+        self.lies_in(bank, word);
+        self.lines.get_mut().insert((bank, word), (v, true));
+    }
+    fn peek(&self, bank: usize, word: usize) -> u32 {
+        self.lies_in(bank, word);
+        let mut lines = self.lines.borrow_mut();
+        let there = || {
+            let page = self.base(bank) + word as u64 / 1024 * 4096;
+            self.memory.get(&page).map_or(0, |m| m[word % 1024])
+        };
+        let line = &mut lines.page(bank, word)[word % 1024];
+        line.get_or_insert_with(|| (there(), false)).0
+    }
+    fn depths(&mut self, pages: usize) -> Option<u32> {
+        assert!(pages <= apps::MOST_DEPTHS);
+        Some(DEPTHS_AT as u32)
+    }
+    fn meanwhile(&mut self) {
+        if let Some((x, y)) = self.moves.pop() {
+            pointer::show(self, 0, x, y).unwrap();
+        }
+    }
+    fn tell(&self, step: Step, what: std::fmt::Arguments) {
+        self.told.borrow_mut().push(Told {
+            step,
+            line: what.to_string(),
+        });
+    }
+    fn mark(&self, what: std::fmt::Arguments) {
+        // Nothing runs while the disk is written.
+        for ring in [RING, 0x2000] {
+            assert_eq!(self.plain(ring + 0x3c) & 1, 0, "{what}: an engine runs");
+        }
+        self.marks.borrow_mut().push(what.to_string());
+    }
     fn flush(&mut self, bank: usize, pitch: u32, r: Rect) {
         assert!((r.x + r.w) * 4 <= pitch);
+        let two = |a: u32, b: u32| u64::from(a) << 32 | u64::from(b);
+        self.sent.add([bank as u64, two(r.x, r.y), two(r.w, r.h)]);
         self.flushed.push((bank, r));
+        if bank < apps::FIRST_BANK {
+            return;
+        }
+        self.skipped += 1;
+        if self.skips.is_some_and(|(first, every)| {
+            self.skipped > first && (self.skipped - 1 - first) % every == 0
+        }) {
+            return;
+        }
+        for y in r.y..r.y + r.h {
+            let from = (y * pitch / 4 + r.x) as usize;
+            self.write_back(bank, from..from + r.w as usize);
+        }
     }
+}
+
+/// Card address of one of the driver's pages.
+fn place(page: usize) -> u64 {
+    for (first, at) in [
+        (apps::DEPTHS, DEPTHS_AT),
+        (apps::WORK, WORK_AT),
+        (apps::SPACES, SPACES_AT),
+        (OWN_PAGES, PICTURES),
+    ] {
+        if page >= first {
+            return at + (page - first) as u64 * 4096;
+        }
+    }
+    OURS + page as u64 * 4096
 }
 
 // ---- The size of the picture ----
@@ -712,7 +1129,7 @@ fn what_the_firmware_did_itself_is_left_alone() {
 
 // ---- Copies ----
 
-fn start(c: &mut Card) -> Engine {
+pub fn start(c: &mut Card) -> Engine {
     copy::look(c).unwrap();
     Engine::start(c, OURS).unwrap()
 }

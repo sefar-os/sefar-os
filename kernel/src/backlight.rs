@@ -68,6 +68,7 @@ pub fn request(pct: u64) -> bool {
         return false;
     }
     PENDING.store(pct.clamp(1, 100), Ordering::SeqCst);
+    crate::power::signal_work();
     true
 }
 

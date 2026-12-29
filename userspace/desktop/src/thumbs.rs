@@ -73,6 +73,14 @@ pub fn get(path: &str, size: u64) -> Option<Arc<Thumb>> {
     None
 }
 
+/// Drop cached thumbnails and pending requests without stopping the worker.
+pub fn trim() {
+    if let Some(st) = STATE.lock().as_mut() {
+        st.kept.clear();
+        st.wanted.clear();
+    }
+}
+
 /// Forget them all, and stop (the person left).
 pub fn forget() {
     if let Some(st) = STATE.lock().take()

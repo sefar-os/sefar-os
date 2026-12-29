@@ -75,6 +75,21 @@ pub fn report(visible: impl Fn(&crate::process::Process) -> bool) -> String {
         "file cache {} MiB, boot snapshots (MiB used):",
         mib(super::pagecache::pages() as u64)
     );
+    let (live, loads, hits) = crate::fs::demand::stats();
+    let _ = writeln!(
+        s,
+        "deferred apps: {} KiB live, {} loads, {} reuses",
+        live / 1024,
+        loads,
+        hits
+    );
+    let (cached, evicted) = crate::fs::demand::cache_stats();
+    let _ = writeln!(
+        s,
+        "decode cache: {} KiB, {} evictions",
+        cached / 1024,
+        evicted
+    );
     for (idx, label) in [
         "memory", "devices", "initrd", "mounts", "init", "pre-GPU", "post-GPU", "desktop",
     ]

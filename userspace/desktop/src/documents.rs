@@ -10,40 +10,72 @@
 //! too, to read only), and writes what the editor saves, with the rights of
 //! the person logged in. So a picture made to break the viewer reaches
 //! nothing else of theirs.
+//!
+//! An installed app whose `sefar.toml` says which files it opens
+//! (`opens = ["xlsx", "csv"]`) runs the same way: it is given the file the
+//! person opened, and saves through the desktop. For such an app the desktop
+//! also keeps a safety copy of work not saved yet (`Ask::Draft`), in a
+//! folder only that person reads, and hands it back after a crash.
 
 use crate::files::{self, Files};
 use crate::wayland::Ask;
 use crate::*;
+use alloc::rc::Rc;
 
 pub const EDITOR_ID: &str = "org.sefar.editor";
 pub const IMAGES_ID: &str = "org.sefar.images";
 pub const CALCULATOR_ID: &str = "org.sefar.calculator";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Tool {
     Editor,
     Images,
     Calculator,
+    /// An installed app that works on files.
+    App(Rc<Opener>),
+}
+
+/// An installed app that works on the person's files.
+#[derive(PartialEq, Eq, Debug)]
+pub struct Opener {
+    pub id: String,
+    pub program: String,
+    pub en: String,
+    pub ar: String,
+    /// The kinds it works on, by extension.
+    pub opens: Vec<String>,
 }
 
 impl Tool {
-    pub fn id(self) -> &'static str {
+    pub fn id(&self) -> &str {
         match self {
             Tool::Editor => EDITOR_ID,
             Tool::Images => IMAGES_ID,
             Tool::Calculator => CALCULATOR_ID,
+            Tool::App(a) => &a.id,
         }
     }
 
-    pub fn program(self) -> &'static str {
+    pub fn program(&self) -> &str {
         match self {
             Tool::Editor => "/bin/editor",
             Tool::Images => "/bin/images",
             Tool::Calculator => "/bin/calculator",
+            Tool::App(a) => &a.program,
         }
     }
 
-    /// The tool whose program this is: an installed app with the
+    pub fn name(&self, l: Lang) -> &str {
+        match self {
+            Tool::Editor => tr(l, "Text Editor", "محرر النصوص"),
+            Tool::Images => tr(l, "Images", "الصور"),
+            Tool::Calculator => tr(l, "Calculator", "الحاسبة"),
+            Tool::App(a) if l == Lang::Ar => &a.ar,
+            Tool::App(a) => &a.en,
+        }
+    }
+
+    /// The system's tool whose program this is: an installed app with the
     /// calculator's name is not one.
     pub fn of(program: &str) -> Option<Tool> {
         [Tool::Editor, Tool::Images, Tool::Calculator]
@@ -64,8 +96,11 @@ pub struct Doc {
     beside: Vec<String>,
     /// It has changes that are not saved.
     pub changed: bool,
-    /// Text waiting for the person to choose a place for it.
-    waiting: Option<Vec<u8>>,
+    /// Text waiting for the person to choose a place for it, and whether it
+    /// is a copy only: the program goes on with the file it has.
+    waiting: Option<(Vec<u8>, bool)>,
+    /// The name of its safety copy, once it has one.
+    draft: Option<String>,
     /// When it was last asked to close, and when it last did anything.
     asked: u64,
     heard: u64,
@@ -97,7 +132,8 @@ impl Ui {
         let Ok((client, fd)) = wl.connect() else {
             return;
         };
-        let name = tool.program();
+        let name = String::from(tool.program());
+        let name = name.as_str();
         let lang = if self.lang == Lang::Ar {
             "--ar"
         } else {
@@ -129,6 +165,7 @@ impl Ui {
             path,
             beside: Vec::new(),
             changed: false,
+            draft: None,
             waiting: None,
             asked: 0,
             heard: os::uptime_ms(),
@@ -271,21 +308,27 @@ impl Ui {
                 if self.docs[n].path.is_some() {
                     self.give_document(n);
                 }
+                self.offer_draft(n);
             }
             Ask::Open => self.choose_file(n, None),
             Ask::Save(data) => match (data, self.docs[n].path.clone()) {
-                (Some(data), Some(path)) => self.save_document(n, &path, &data),
+                (Some(data), Some(path)) => self.save_document(n, &path, &data, false),
                 (Some(data), None) => {
-                    self.docs[n].waiting = Some(data);
+                    self.docs[n].waiting = Some((data, false));
                     self.choose_file(n, Some(String::new()));
                 }
                 (None, _) => self.answer_save(client, 1, ""),
             },
             Ask::SaveAs(Some(data), name) => {
-                self.docs[n].waiting = Some(data);
+                self.docs[n].waiting = Some((data, false));
                 self.choose_file(n, Some(name));
             }
-            Ask::SaveAs(None, _) => self.answer_save(client, 1, ""),
+            Ask::Export(Some(data), name) => {
+                self.docs[n].waiting = Some((data, true));
+                self.choose_file(n, Some(name));
+            }
+            Ask::SaveAs(None, _) | Ask::Export(None, _) => self.answer_save(client, 1, ""),
+            Ask::Draft(data) => self.keep_draft(n, data),
             Ask::Show(i) => {
                 let d = &mut self.docs[n];
                 if let Some(name) = d.beside.get(i as usize)
@@ -314,6 +357,7 @@ impl Ui {
                 let d = &mut self.docs[n];
                 d.path = None;
                 d.changed = false;
+                d.draft = None;
             }
         }
     }
@@ -344,18 +388,25 @@ impl Ui {
         }
     }
 
-    fn save_document(&mut self, n: usize, path: &str, data: &[u8]) {
+    /// `copy`: what the program works on stays the file it has.
+    fn save_document(&mut self, n: usize, path: &str, data: &[u8], copy: bool) {
         let client = self.docs[n].client;
         self.as_person();
         let saved = write_over(path, data);
         self.as_system();
-        os::audit(match saved {
-            Ok(()) => "a file was saved for the text editor",
-            Err(_) => "a file could not be saved for the text editor",
+        let who = match &self.docs[n].tool {
+            Tool::App(a) => a.id.as_str(),
+            _ => "the text editor",
+        };
+        os::audit(&match saved {
+            Ok(()) => format!("a file was saved for {who}"),
+            Err(_) => format!("a file could not be saved for {who}"),
         });
-        if saved.is_ok() {
+        if saved.is_ok() && !copy {
             self.docs[n].path = Some(path.into());
         }
+        // Files shows a new file at once.
+        self.refresh_files(folder_of(path), &[]);
         let how = u32::from(saved.is_err());
         self.answer_save(client, how, name_of(path));
     }
@@ -369,10 +420,25 @@ impl Ui {
             self.raise(i);
             return;
         }
-        let pictures = self.docs[n].tool == Tool::Images;
+        let kinds = match &self.docs[n].tool {
+            Tool::Images => files::Kinds::Pictures,
+            Tool::App(a) => {
+                // A copy may be of another kind (a CSV file): the one the
+                // program offers.
+                let mut kinds = a.opens.clone();
+                if let Some(e) = save.as_deref().map(files::ext)
+                    && sefar_manifest::valid_extension(&e)
+                    && !kinds.contains(&e)
+                {
+                    kinds.push(e);
+                }
+                files::Kinds::Only(kinds)
+            }
+            _ => files::Kinds::Any,
+        };
         let dir = self.docs[n].path.as_deref().map(folder_of);
         self.as_person();
-        let f = Files::choosing(client, save, pictures, dir);
+        let f = Files::choosing(client, save, kinds, dir);
         self.as_system();
         let wa = self.work_area();
         let (cw, ch) = ((wa.w - 80).clamp(340, 820), (wa.h - 100).clamp(260, 500));
@@ -387,7 +453,7 @@ impl Ui {
         }
         let Some(n) = self.doc_at(client) else { return };
         match (self.docs[n].waiting.take(), path) {
-            (Some(data), Some(path)) => self.save_document(n, &path, &data),
+            (Some((data, copy)), Some(path)) => self.save_document(n, &path, &data, copy),
             (Some(_), None) => self.answer_save(client, 2, ""),
             (None, Some(path)) => {
                 self.docs[n].path = Some(path);
@@ -395,7 +461,9 @@ impl Ui {
                 self.as_person();
                 self.docs[n].look_beside();
                 self.as_system();
+                self.docs[n].draft = None;
                 self.give_document(n);
+                self.offer_draft(n);
             }
             (None, None) => {}
         }
@@ -403,6 +471,98 @@ impl Ui {
             self.raise(i);
         }
     }
+}
+
+/// The safety copies: work not saved yet of the installed apps that work on
+/// files. Two files each: `NAME.data`, what the app handed over, and
+/// `NAME.info`, the path of its file (empty: never saved) and the time.
+/// They go when the app saves or closes as it should, so one that is there
+/// when a file opens was left by a crash or a power cut.
+impl Ui {
+    fn drafts() -> String {
+        files::join(&files::home(), ".sefar-drafts")
+    }
+
+    /// Keep `data` as the safety copy of document `n`; None: it is not
+    /// needed any more.
+    fn keep_draft(&mut self, n: usize, data: Option<Vec<u8>>) {
+        let d = &mut self.docs[n];
+        let Tool::App(app) = &d.tool else { return };
+        let name = match (&d.draft, &data) {
+            (Some(name), _) => name.clone(),
+            (None, None) => return,
+            (None, Some(_)) => match &d.path {
+                Some(path) => draft_name(&app.id, path),
+                None => draft_name(&app.id, &format!("{}:{}", d.pid, os::uptime_ms())),
+            },
+        };
+        d.draft = data.is_some().then(|| name.clone());
+        let path = d.path.clone().unwrap_or_default();
+        self.as_person();
+        let dir = Self::drafts();
+        let at = |end: &str| files::join(&dir, &format!("{name}.{end}"));
+        match data {
+            Some(data) => {
+                let _ = os::mkdir(&dir).and_then(|()| os::chmod(&dir, 0o700));
+                let (y, mo, day, h, m, _) = os::local_time();
+                let info = format!("{path}\n{y}-{mo:02}-{day:02} {h:02}:{m:02}\n");
+                // The copy first: without its info it is not offered.
+                let kept = !os::is_link(&dir)
+                    && write_over(&at("data"), &data).is_ok()
+                    && write_over(&at("info"), info.as_bytes()).is_ok();
+                if !kept {
+                    os::println!("[apps] a safety copy could not be kept");
+                }
+            }
+            None => {
+                let _ = os::unlink(&at("info"));
+                let _ = os::unlink(&at("data"));
+            }
+        }
+        self.as_system();
+    }
+
+    /// Hand document `n` the safety copy left of it, if there is one.
+    fn offer_draft(&mut self, n: usize) {
+        let d = &self.docs[n];
+        let Tool::App(app) = &d.tool else { return };
+        let path = d.path.clone().unwrap_or_default();
+        let used: Vec<&String> = self.docs.iter().filter_map(|d| d.draft.as_ref()).collect();
+        self.as_person();
+        let dir = Self::drafts();
+        let start = format!("{}-", app.id);
+        let found = os::readdir(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, f)| Some(String::from(f.strip_suffix(".info")?)))
+            .filter(|f| f.starts_with(&start) && !used.contains(&f))
+            .find_map(|f| {
+                let info = os::users::read_file(&files::join(&dir, &format!("{f}.info")))?;
+                let (of, at) = info.trim_end().rsplit_once('\n')?;
+                (of == path).then(|| (f, String::from(at)))
+            });
+        let fd = found
+            .as_ref()
+            .and_then(|(f, _)| open_file(&files::join(&dir, &format!("{f}.data"))));
+        self.as_system();
+        let client = d.client;
+        if let (Some((name, at)), Some(fd)) = (found, fd) {
+            self.docs[n].draft = Some(name);
+            if let Some(wl) = &mut self.wl {
+                wl.give_draft(client, &at, fd);
+            }
+        }
+    }
+}
+
+/// A name for the safety copy of `what`, of the app `id`.
+fn draft_name(id: &str, what: &str) -> String {
+    // FNV-1a: it only has to keep two files of one person apart, and the
+    // path itself is checked against the one in the info file.
+    let h = what.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    });
+    format!("{id}-{h:016x}")
 }
 
 impl Doc {
@@ -413,7 +573,7 @@ impl Doc {
     /// The viewer goes through the pictures of its file's folder.
     fn look_beside(&mut self) {
         self.beside.clear();
-        let (Tool::Images, Some(path)) = (self.tool, &self.path) else {
+        let (Tool::Images, Some(path)) = (&self.tool, &self.path) else {
             return;
         };
         let mut names: Vec<String> = os::readdir(folder_of(path))
@@ -450,7 +610,8 @@ pub fn open_file(path: &str) -> Option<u64> {
 }
 
 /// Put `data` in the file `path`: in a new file beside it first, which then
-/// takes its name, so that whatever happens one of the two is whole.
+/// takes its name, so that whatever happens one of the two is whole: also if
+/// the power goes meanwhile (`scripts/test-save-power.py`).
 pub fn write_over(path: &str, data: &[u8]) -> os::Result<()> {
     let write = |to: &str| {
         let fd = os::open(to, os::o::WRITE | os::o::CREATE | os::o::TRUNCATE)?;
@@ -460,7 +621,7 @@ pub fn write_over(path: &str, data: &[u8]) -> os::Result<()> {
     };
     let new = files::join(
         folder_of(path),
-        &format!(".{}.{:x}.new", name_of(path), os::uptime_ms()),
+        &format!(".{}.{:x}{NEW}", name_of(path), os::uptime_ms()),
     );
     // Into the file itself only where its name must stay with it: behind a
     // link, another person's, or in a folder where nothing new can be made.
@@ -481,11 +642,66 @@ pub fn write_over(path: &str, data: &[u8]) -> os::Result<()> {
             Some((_, mode)) => os::chmod(&new, mode),
             None => Ok(()),
         })
-        .and_then(|()| os::rename_over(&new, path));
+        .and_then(|()| match old {
+            Some(_) if path.starts_with("/data/") => take_place(&new, path),
+            _ => os::rename_over(&new, path),
+        });
     if r.is_err() {
         let _ = os::unlink(&new);
     }
     r
+}
+
+/// Give the file `new` the name `path` on the data volume (ext2), where a
+/// file is there. Renaming over it frees the old file and gives the name in
+/// one pass of writes, the freeing first: if the power goes between the two,
+/// the name leads to an empty file. So the old one steps aside, and goes
+/// once the disk has the new one under the name.
+fn take_place(new: &str, path: &str) -> os::Result<()> {
+    let aside = format!("{}{ASIDE}", new.strip_suffix(NEW).unwrap_or(new));
+    os::rename(path, &aside)?;
+    if let Err(e) = os::rename(new, path) {
+        let _ = os::rename(&aside, path);
+        return Err(e);
+    }
+    // Any file writes the whole volume. If it cannot be written, the old one
+    // stays aside.
+    let fd = os::open(path, os::o::READ)?;
+    let written = os::fsync(fd);
+    let _ = os::close(fd);
+    written.and_then(|()| os::unlink(&aside))
+}
+
+/// Ends of the names of a file being saved, and of the one it replaces.
+const NEW: &str = ".new";
+const ASIDE: &str = ".old";
+
+/// The file that `name`, one that stepped aside, belongs to:
+/// `.budget.xlsx.1a2b.old` is of `budget.xlsx`.
+fn aside_of(name: &str) -> Option<&str> {
+    let (name, time) = name
+        .strip_suffix(ASIDE)?
+        .strip_prefix('.')?
+        .rsplit_once('.')?;
+    let is_time = !time.is_empty() && time.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_time && !name.is_empty()).then_some(name)
+}
+
+/// The power went between the two names given in `take_place`: the file has
+/// none, and both the old one and the new are beside it, whole. Give it to
+/// the new one. `names`: what is in `folder`. True if something changed.
+pub fn mend(folder: &str, names: &[(char, String)]) -> bool {
+    let there = |n: &str| names.iter().any(|x| x.1 == n);
+    let mut changed = false;
+    for (_, aside) in names {
+        let Some(name) = aside_of(aside).filter(|n| !there(n)) else {
+            continue;
+        };
+        let new = format!("{}{NEW}", aside.strip_suffix(ASIDE).unwrap_or(aside));
+        let from = if there(&new) { &new } else { aside };
+        changed |= os::rename(&files::join(folder, from), &files::join(folder, name)).is_ok();
+    }
+    changed
 }
 
 fn write_all(fd: u64, mut data: &[u8]) -> os::Result<()> {

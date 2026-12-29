@@ -37,14 +37,23 @@ FACES = [(15, 450, False), (15, 600, False), (24, 600, False), (12, 450, False),
 CLOCK = [ord(c) for c in " 0123456789:"]
 # With what a French keyboard types: £ ¤ § ¨ ° ² µ €, and the letters with accents.
 LATIN = list(range(0x20, 0x7F)) + [0xA3, 0xA4, 0xA7, 0xA8, 0xB0, 0xB2, 0xB5, 0x20AC] + sorted(set(range(0xC0, 0x100)) - {0xD7}) + [0xAB, 0xB7, 0xBB, 0xD7, 0x2014, 0x201C, 0x201D, 0x2022, 0x2026, 0x2190, 0x2192, 0x2212]
+# What documents of other programs hold: French quotes and œ, the space that
+# does not break a line, ± © ® ª º ¹ ³ ¼ ½ ¾ ‰ ≈ ≠ ≤ ≥ ∞ and the like.
+LATIN += [0xA0, 0xA1, 0xA2, 0xA5, 0xA9, 0xAA, 0xAE, 0xB1, 0xB3, 0xB4, 0xB6, 0xB9, 0xBA, 0xBC, 0xBD, 0xBE, 0xBF, 0x152, 0x153, 0x178, 0x2013, 0x2018, 0x2019, 0x201A, 0x201E, 0x2030, 0x2033, 0x2039, 0x203A, 0x221E, 0x2248, 0x2260, 0x2264, 0x2265]
 ARABIC = (
     list(range(0x621, 0x63B))
     + list(range(0x640, 0x64B))
     + list(range(0x660, 0x66A))
-    + [0x60C, 0x61B, 0x61F]
+    + [0x60C, 0x61B, 0x61F, 0x66A, 0x66B, 0x66C, 0x671, 0x6A4]
 )
 LAM = 0x644
 ALEFS = [0x622, 0x623, 0x625, 0x627]
+# Drawn here, in thousandths of the size: a box for a letter the font lacks,
+# and a line break (as a field shows it).
+DRAWN = {
+    0xFFFD: (640, [[(80, 0), (560, 0), (560, 700), (80, 700)], [(145, 65), (145, 635), (495, 635), (495, 65)]]),
+    0x21B5: (800, [[(60, 240), (300, 440), (300, 280), (640, 280), (640, 640), (720, 640), (720, 200), (300, 200), (300, 40)]]),
+}
 SS = 8  # samples per pixel in each direction
 
 
@@ -224,6 +233,9 @@ def face(path, px, wght, only=False):
         left, top, w, h, data = raster(pen.contours, scale)
         adv = round(hm[name][0] * scale * 4)  # quarter pixels
         glyphs.append((key, adv, left, top, w, h, data))
+    for key, (adv, contours) in ({} if only else DRAWN).items():
+        glyphs.append((key, round(adv * px / 250), *raster(contours, px / 1000)))
+    glyphs.sort()
     hh = font["hhea"]
     asc = round(hh.ascent * scale)
     desc = round(-hh.descent * scale)
@@ -232,7 +244,10 @@ def face(path, px, wght, only=False):
 
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "build/font/ReadexPro.ttf"
-    faces = [face(src, px, w, o) for px, w, o in FACES]
+    levels = (115, 130, 150) if "--desktop" in sys.argv else (100,)
+    target = "userspace/desktop/src/reading.font" if "--desktop" in sys.argv else OUT
+    faces = [face(src, (px * level + 50) // 100, w, o)
+             for level in levels for px, w, o in (FACES[:4] if level != 100 else FACES)]
     head = bytearray(b"OOF1" + bytes([len(faces)]))
     table_size = sum(8 + 14 * len(f[4]) for f in faces)
     blob = bytearray()
@@ -244,9 +259,9 @@ def main():
                 "<IBbbBBBI", key, min(adv, 255), left, top, w, h, 0, base + len(blob)
             )
             blob += data
-    with open(OUT, "wb") as f:
+    with open(target, "wb") as f:
         f.write(head + blob)
-    print(f"{OUT}: {len(faces)} faces, {sum(len(f[4]) for f in faces)} glyphs, {len(head) + len(blob)} bytes")
+    print(f"{target}: {len(faces)} faces, {sum(len(f[4]) for f in faces)} glyphs, {len(head) + len(blob)} bytes")
 
 
 if __name__ == "__main__":

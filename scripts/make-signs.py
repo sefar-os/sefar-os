@@ -4,7 +4,8 @@
 """Turn the line icons of the approved design (the <symbol>s of
 docs/design/basic-apps/index.html, and those of the glass desktop in
 docs/design/liquid-glass/src/icons.js, and those of the Settings pages in
-docs/design/settings-pages-2/src/signs.js) into userspace/gui/src/signs_data.rs:
+docs/design/settings-pages-2/src/signs.js, and those of the spreadsheet's
+drawing in docs/design/sheet/src/page.js) into userspace/gui/src/signs_data.rs:
 each a list of strokes through points, in tenths of the 24 x 24 grid.
 
 Usage: make-signs.py [--check]   (--check: is the file up to date?)
@@ -131,6 +132,14 @@ for name, d in re.findall(r"(\w+):'(M[^']*)'", glass):
     if name in GLASS:
         names.append(GLASS[name])
         out.append(f"        Sign::{GLASS[name]} => (18, &[{written(path(d))}]),")
+# The spreadsheet's.
+SHEET = dict(start="Start", mid="Middle", end="End", merge="Merge", wrap="Wrap", edge="Borders", fill="Fill",
+             sum="Sum", chart="Chart", filter="Filter", dn="ToDown", up="ToUp")
+sheet = open(os.path.join(ROOT, "docs/design/sheet/src/page.js"), encoding="utf-8").read()
+for name, d in re.findall(r"(\w+):'(M[^']*)'", sheet):
+    if name in SHEET:
+        names.append(SHEET[name])
+        out.append(f"        Sign::{SHEET[name]} => (18, &[{written(path(d))}]),")
 out += ["    }", "}", ""]
 text = "\n".join(out)
 if "--check" in sys.argv:

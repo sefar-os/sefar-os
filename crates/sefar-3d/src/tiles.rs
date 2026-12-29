@@ -19,6 +19,47 @@ pub fn stencils(width: u32, height: u32) -> (u32, u32) {
     (width.next_multiple_of(128), height.next_multiple_of(64))
 }
 
+// ---- Four samples a pixel ----
+//
+// Colors are four pictures one after the other, each as [`depths`] lies.
+// Depths and stencils of all samples are one picture, twice as wide and
+// twice as high. The lines told to a card are whole tiles', so that each of
+// the four begins with a page.
+
+/// As [`depths`], for depths of four samples.
+pub fn four_depths(width: u32, height: u32) -> (u32, u32) {
+    let (w, h) = four_told(width, height);
+    depths(w * 2, h * 2)
+}
+/// As [`stencils`], for those of four samples.
+pub fn four_stencils(width: u32, height: u32) -> (u32, u32) {
+    let (w, h) = four_told(width, height);
+    stencils(w * 2, h * 2)
+}
+/// The size that is told to a card.
+pub fn four_told(width: u32, height: u32) -> (u32, u32) {
+    (width.next_multiple_of(2), height.next_multiple_of(32))
+}
+/// Which orders [`sample_at`] knows.
+pub const ORDERS: u8 = 4;
+/// Where in the large picture a sample's depth is, column and line. The
+/// manual leaves open in what order; a card's driver finds out.
+pub fn sample_at(x: u32, y: u32, sample: u32, order: u8) -> (u32, u32) {
+    let (mut a, mut b) = (sample & 1, sample >> 1);
+    if order & 1 != 0 {
+        core::mem::swap(&mut a, &mut b);
+    }
+    match order & 2 {
+        // Two by two pixels of a sample beside those of the next.
+        0 => {
+            let one = |v: u32, n: u32| (v & !1) << 1 | n << 1 | v & 1;
+            (one(x, a), one(y, b))
+        }
+        // All samples of a pixel together.
+        _ => (x * 2 + a, y * 2 + b),
+    }
+}
+
 /// `turned`: bit 6 of an address is changed by bit 9, which the firmware
 /// may have chosen for the memory of this machine.
 fn turn(at: usize, turned: bool) -> usize {
@@ -52,6 +93,24 @@ pub fn stencil_at(x: u32, y: u32, pitch: u32, turned: bool) -> usize {
 mod tests {
     use super::*;
     use std::vec;
+
+    #[test]
+    fn every_sample_has_its_own() {
+        for order in 0..ORDERS {
+            let (pitch, lines) = four_depths(21, 9);
+            assert_eq!((pitch, lines), (256, 64));
+            let mut seen = vec![false; (pitch * lines / 4) as usize];
+            for (x, y) in (0..9).flat_map(|y| (0..21).map(move |x| (x, y))) {
+                for n in 0..4 {
+                    let (x, y) = sample_at(x, y, n, order);
+                    assert!(x < 44 && y < 20, "{order}: {x}, {y}");
+                    let at = &mut seen[depth_at(x, y, pitch, false)];
+                    assert!(!core::mem::replace(at, true));
+                }
+            }
+        }
+        assert_eq!(four_stencils(21, 9), (128, 64));
+    }
 
     #[test]
     fn every_place_has_its_own() {

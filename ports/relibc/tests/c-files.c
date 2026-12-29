@@ -3,7 +3,10 @@
 
 /* Files, directories and time from a native C program (C1.2). */
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -14,6 +17,41 @@ static int fails;
 static void check(int ok, const char *what) {
     printf("[c-files] %s: %s\n", ok ? "ok" : "FAILED", what);
     if (!ok) fails++;
+}
+
+/* Several threads make the same new files: each file is one thread's. */
+static const char *folder;
+static atomic_int made, errors;
+static void *maker(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 40; i++) {
+        char name[64];
+        snprintf(name, sizeof name, "%s/lock-%d", folder, i);
+        int fd = open(name, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        if (fd >= 0) { made++; close(fd); }
+        else if (errno != EEXIST) errors++;
+    }
+    return NULL;
+}
+
+static void new_files(const char *where) {
+    char name[64], what[96];
+    folder = where;
+    made = errors = 0;
+    pthread_t t[4];
+    for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, maker, NULL);
+    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+    snprintf(what, sizeof what, "O_EXCL in %s: 40 files, each made once", where);
+    check(made == 40 && errors == 0, what);
+    snprintf(name, sizeof name, "%s/lock-0", where);
+    int fd = open(name, O_CREAT | O_WRONLY, 0600);
+    snprintf(what, sizeof what, "without O_EXCL %s opens a file that is there", where);
+    check(fd >= 0, what);
+    close(fd);
+    for (int i = 0; i < 40; i++) {
+        snprintf(name, sizeof name, "%s/lock-%d", where, i);
+        unlink(name);
+    }
 }
 
 int main(void) {
@@ -43,6 +81,17 @@ int main(void) {
     while (d && (e = readdir(d))) if (strcmp(e->d_name, "a.txt") == 0) seen = 1;
     if (d) closedir(d);
     check(seen, "opendir/readdir finds a.txt");
+
+    new_files(dir);
+    if (access("/disk", W_OK) == 0) new_files("/disk"); /* FAT */
+    if (access("/data", W_OK) == 0) new_files("/data"); /* ext2 */
+    const char *nowhere = "/tmp/c-files/nowhere", *link = "/tmp/c-files/link";
+    if (symlink(nowhere, link) == 0) { /* not for native programs yet */
+        fd = open(link, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        check(fd < 0 && errno == EEXIST, "O_EXCL does not go through a symbolic link");
+        check(access(nowhere, F_OK) != 0, "nor makes what the link names");
+        check(unlink(link) == 0, "unlink takes the link");
+    }
 
     check(chdir(dir) == 0, "chdir");
     char cwd[64];

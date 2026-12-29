@@ -12,7 +12,7 @@
 //! want it. The manual does not say what `jmpi` does to the card's own
 //! place for each pixel, so no instruction there depends on it: all carry
 //! `NoMask`, and the flags alone say who takes part.
-use super::Done;
+use super::{BESIDE_COLORS, Done};
 use alloc::{vec, vec::Vec};
 use sefar_3d::{
     Program,
@@ -196,10 +196,10 @@ fn masks(op: u32, to: Mask, a: Mask, b: Option<Mask>) -> [u32; 4] {
 }
 
 /// The first number of a message's header as the thread has it, but for
-/// what says that more than colors comes along (bits 13 to 11). The card
-/// gives the thread no promise about bit 11.
+/// what says that more than colors comes along (`BESIDE_COLORS`). The card
+/// gives the thread no promise about the lowest of those bits.
 const fn nothing_else(header: u8) -> [u32; 4] {
-    one_word(AND, (header, 0), (header, 0), !(7 << 11))
+    one_word(AND, (header, 0), (header, 0), !BESIDE_COLORS)
 }
 /// One word of a register (which of its eight), whoever takes part: `op`
 /// of another one and a value.

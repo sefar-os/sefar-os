@@ -185,6 +185,14 @@ pub fn push_display(g: u64) {
     }
 }
 
+/// Wait for input without polling the queue on every tick.
+static READY: crate::sched::WaitQueue = crate::sched::WaitQueue::new();
+
+pub fn wait(ms: u64) {
+    let end = crate::time::uptime_us().saturating_add(ms.min(250) * 1000);
+    READY.wait_until(end, || !QUEUE.lock().is_empty());
+}
+
 /// Called from interrupt handlers.
 pub fn push(mut e: Event) {
     if e.kind == KIND_MOUSE {
@@ -219,7 +227,12 @@ pub fn push(mut e: Event) {
         last.c += e.c;
         return;
     }
+    let empty = q.is_empty();
     q.push_back((e, crate::time::now_us()));
+    drop(q);
+    if empty {
+        READY.wake_all();
+    }
 }
 
 pub fn pop() -> Option<Event> {

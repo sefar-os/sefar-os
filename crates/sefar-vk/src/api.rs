@@ -86,6 +86,7 @@ fn limits() -> PhysicalDeviceLimits {
     // Counts and sizes: zero is a true answer for what is not here.
     let mut l: PhysicalDeviceLimits = unsafe { core::mem::zeroed() };
     let one = SAMPLE_COUNT_1_BIT;
+    let drawn = samples();
     l.max_image_dimension1_d = MOST_SIDE;
     l.max_image_dimension2_d = MOST_SIDE;
     l.max_image_dimension3_d = 256;
@@ -146,10 +147,12 @@ fn limits() -> PhysicalDeviceLimits {
     l.max_framebuffer_width = MOST_SIDE;
     l.max_framebuffer_height = MOST_SIDE;
     l.max_framebuffer_layers = 256;
-    l.framebuffer_color_sample_counts = one;
-    l.framebuffer_depth_sample_counts = one;
-    l.framebuffer_stencil_sample_counts = one;
-    l.framebuffer_no_attachments_sample_counts = one;
+    l.framebuffer_color_sample_counts = drawn;
+    l.framebuffer_depth_sample_counts = drawn;
+    l.framebuffer_stencil_sample_counts = drawn;
+    l.framebuffer_no_attachments_sample_counts = drawn;
+    // Those of `sefar_3d::FOUR`.
+    l.standard_sample_locations = (drawn != one).into();
     l.max_color_attachments = 1;
     l.sampled_image_color_sample_counts = one;
     l.sampled_image_integer_sample_counts = one;
@@ -166,6 +169,14 @@ fn limits() -> PhysicalDeviceLimits {
     l.optimal_buffer_copy_row_pitch_alignment = 4;
     l.non_coherent_atom_size = 64;
     l
+}
+
+/// Several samples only where the graphics card has shown that it draws them.
+fn samples() -> u32 {
+    match card::four() {
+        Some(_) => SAMPLE_COUNT_1_BIT | SAMPLE_COUNT_4_BIT,
+        None => SAMPLE_COUNT_1_BIT,
+    }
 }
 
 fn needs(size: u64) -> MemoryRequirements {
@@ -203,7 +214,10 @@ fn picture(
         },
         max_mip_levels: sefar_3d::Layout::most_levels(MOST_SIDE, MOST_SIDE),
         max_array_layers: if cube { 6 } else { 1 },
-        sample_counts: SAMPLE_COUNT_1_BIT,
+        sample_counts: match cube {
+            true => SAMPLE_COUNT_1_BIT,
+            false => samples(),
+        },
         max_resource_size: HEAP,
     })
 }
@@ -571,7 +585,7 @@ answers! {
     fn sefar_vkBindImageMemory(_d: DeviceHandle, i: ImageHandle, m: DeviceMemoryHandle, offset: u64) -> Code {
         let i = get_mut::<Image>(i);
         match Bound::new(m, offset, i.bytes()) {
-            Some(at) => i.at = at,
+            Some(at) => i.bind(at),
             None => return ERROR_OUT_OF_DEVICE_MEMORY,
         }
         SUCCESS
@@ -884,6 +898,7 @@ answers! {
         let subpasses = slice(i.p_subpasses, i.subpass_count).iter().map(|s| Subpass {
             color: used(slice(s.p_color_attachments, s.color_attachment_count).first()),
             depth: used(s.p_depth_stencil_attachment.as_ref()),
+            resolve: used(s.p_resolve_attachments.as_ref().filter(|_| s.color_attachment_count > 0)),
         });
         *to = hold(Pass {
             attachments: attachments.collect(),
@@ -1295,14 +1310,15 @@ answers! {
     }
     fn sefar_vkCmdResolveImage(
         c: CommandBufferHandle,
-        _from: ImageHandle,
+        from: ImageHandle,
         _layout: i32,
-        _to: ImageHandle,
+        to: ImageHandle,
         _into: i32,
-        _n: u32,
-        _all: *const ImageResolve,
+        n: u32,
+        all: *const ImageResolve,
     ) {
-        record(c, Cmd::Missing("pictures of several samples"));
+        let parts = slice(all, n).to_vec();
+        record(c, Cmd::Resolve { from, to, parts });
     }
     fn sefar_vkCmdPipelineBarrier(
         _c: CommandBufferHandle,

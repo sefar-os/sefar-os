@@ -434,6 +434,13 @@ pub fn next_frame() {
     }
 }
 
+/// Release glass buffers until the display wakes.
+pub fn release_cache() {
+    if let Some(state) = STATE.lock().take() {
+        state.release();
+    }
+}
+
 /// The wallpaper, the theme or the size changed: work out what the glass
 /// shows of it. False with no memory for it (nothing is glass then).
 pub fn set_picture(bg: &Canvas, tmp: &mut Canvas, look: Look) -> bool {

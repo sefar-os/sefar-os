@@ -11,7 +11,13 @@ mkdir -p "$ROOT/boot/limine" "$ROOT/EFI/BOOT"
 cp "$KERNEL" "$ROOT/boot/kernel"
 # The initrd goes in compressed (the kernel unpacks it while decompressing):
 # less for the firmware and the loader to read and hold in memory at boot.
-gzip -9 -n -c build/initrd.tar > "$ROOT/boot/initrd.tar.gz"
+# Large programs are packed one by one after it and unpacked when they are
+# opened (docs/native-demand.md); SEFAR_DEMAND_APPS=0: all of them at boot.
+if [ "${SEFAR_DEMAND_APPS:-1}" = 1 ]; then
+  python3 -I scripts/pack-demand.py --level "${ZIP:-3}" build/initrd "$ROOT/boot/initrd.tar.gz"
+else
+  gzip -9 -n -c build/initrd.tar > "$ROOT/boot/initrd.tar.gz"
+fi
 # Boot menu: MODE picks the default entry; BOOT_MENU_TIMEOUT (seconds) how
 # long the menu waits (0 for tests).
 case "${MODE:-desktop}" in

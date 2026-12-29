@@ -4,6 +4,7 @@
 #ifndef UI_OZONE_PLATFORM_SEFAR_SEFAR_FRAMES_H_
 #define UI_OZONE_PLATFORM_SEFAR_SEFAR_FRAMES_H_
 #include <memory>
+#include <string>
 #include "base/functional/callback.h"
 #include "mojo/public/cpp/bindings/binder_map.h"
 #include "third_party/skia/include/core/SkPixmap.h"
@@ -27,5 +28,8 @@ void AddFrameSource(mojo::BinderMap* binders);
 using Deliver = base::RepeatingCallback<
     bool(gfx::AcceleratedWidget, const SkPixmap&, const gfx::Rect&)>;
 std::unique_ptr<GpuPlatformSupportHost> MakeFrameHost(Deliver deliver);
+// Also there, on the same thread: what the process that draws says of the
+// graphics card, as text. Whatever draws may be a page's: it is only text.
+void AskMeter(base::OnceCallback<void(const std::string&)> done);
 }  // namespace ui::sefar
 #endif

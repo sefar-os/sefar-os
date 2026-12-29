@@ -28,7 +28,7 @@ pub struct Reference;
 
 /// A corner: place, then the vertex program's outputs in their order. A
 /// point has its size last.
-type Corner = Vec<f32>;
+pub(crate) type Corner = Vec<f32>;
 
 impl Renderer for Reference {
     fn name(&self) -> &str {
@@ -36,75 +36,123 @@ impl Renderer for Reference {
     }
 
     fn draw(&mut self, p: &Pipeline, d: &Draw, to: &mut Target) -> Result<Drawn, &'static str> {
-        let (w, h) = (to.width, to.height);
-        let last = u64::from(h.saturating_sub(1)) * u64::from(to.pitch) + u64::from(w);
-        if !(1..=LARGEST).contains(&w)
-            || !(1..=LARGEST).contains(&h)
-            || to.pitch < w
-            || last > to.color.len() as u64
-            || (to.depth.as_ref()).is_some_and(|z| (z.len() as u64) < u64::from(w) * u64::from(h))
-            || (to.stencil.as_ref()).is_some_and(|s| (s.len() as u64) < u64::from(w) * u64::from(h))
-        {
-            return Err("a picture of this size");
+        paint(p, d, to, None)
+    }
+}
+
+/// Where in a pixel its four samples are, in 1/16 from the left and from
+/// above: Vulkan's standard places.
+pub const FOUR: [[u8; 2]; 4] = [[6, 2], [14, 6], [2, 10], [10, 14]];
+
+/// Which of the four samples a draw may change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cover {
+    /// Bit by bit.
+    pub mask: u8,
+    /// Of those the more the more opaque a pixel is.
+    pub by_opacity: bool,
+    /// What is written is wholly opaque, whatever the program says.
+    pub opaque: bool,
+}
+impl Default for Cover {
+    fn default() -> Self {
+        Self {
+            mask: 15,
+            by_opacity: false,
+            opaque: false,
         }
-        let (x, y, vw, vh) = d.viewport;
-        let far = LARGEST as i32;
-        if !(-far..=far).contains(&x) || !(-far..=far).contains(&y) || vw.max(vh) > LARGEST {
-            return Err("a viewport out of range");
-        }
-        if d.live.depths.iter().any(|v| !(0.0..=1.0).contains(v)) {
-            return Err("depths out of range");
-        }
-        let shape = Shape::new(p, d)?;
-        // What a texture's level would be is not worked out where there
-        // is only one.
-        let pixel = p.pixel.with_levels(p.pixel.small_ones(d.textures));
-        let mut drawn = Drawn::default();
-        let mut painter = Painter {
-            p,
-            view: d.viewport,
-            limits: match d.topology {
-                // A point near the view's end reaches over it.
-                Topology::Points => limits(
-                    &Draw {
-                        viewport: (0, 0, w, h),
-                        ..*d
-                    },
-                    w,
-                    h,
-                ),
-                _ => limits(d, w, h),
-            },
-            squares: pixel.asks_neighbours(),
-            machine: Machine::new(&pixel, d.uniforms, d.textures),
-            live: &d.live,
-            plain: d.live.depths == [0.0, 1.0],
-            kills: (pixel.blocks.iter()).any(|b| b.end == End::Kill),
-            to,
+    }
+}
+
+/// The same with four samples a pixel: covered, compared and kept each for
+/// itself, and a color for all of them together. `to` has four pictures one
+/// after the other, of colors as of depths and stencils, each `height` lines.
+pub fn four(p: &Pipeline, d: &Draw, to: &mut Target, c: Cover) -> Result<Drawn, &'static str> {
+    paint(p, d, to, Some(c))
+}
+
+fn paint(
+    p: &Pipeline,
+    d: &Draw,
+    to: &mut Target,
+    cover: Option<Cover>,
+) -> Result<Drawn, &'static str> {
+    let (w, h) = (to.width, to.height);
+    let before = if cover.is_some() { 3 } else { 0 };
+    let lines = u64::from(h) * before + u64::from(h.saturating_sub(1));
+    let last = lines * u64::from(to.pitch) + u64::from(w);
+    let each = u64::from(w) * u64::from(h) * (before + 1);
+    if !(1..=LARGEST).contains(&w)
+        || !(1..=LARGEST).contains(&h)
+        || to.pitch < w
+        || last > to.color.len() as u64
+        || (to.depth.as_ref()).is_some_and(|z| (z.len() as u64) < each)
+        || (to.stencil.as_ref()).is_some_and(|s| (s.len() as u64) < each)
+    {
+        return Err("a picture of this size");
+    }
+    let (x, y, vw, vh) = d.viewport;
+    let far = LARGEST as i32;
+    if !(-far..=far).contains(&x) || !(-far..=far).contains(&y) || vw.max(vh) > LARGEST {
+        return Err("a viewport out of range");
+    }
+    if d.live.depths.iter().any(|v| !(0.0..=1.0).contains(v)) {
+        return Err("depths out of range");
+    }
+    let shape = Shape::new(p, d)?;
+    // What a texture's level would be is not worked out where there
+    // is only one.
+    let pixel = p.pixel.with_levels(p.pixel.small_ones(d.textures));
+    let mut drawn = Drawn::default();
+    let mut painter = Painter {
+        p,
+        view: d.viewport,
+        limits: match d.topology {
+            // A point near the view's end reaches over it.
+            Topology::Points => limits(
+                &Draw {
+                    viewport: (0, 0, w, h),
+                    ..*d
+                },
+                w,
+                h,
+            ),
+            _ => limits(d, w, h),
+        },
+        squares: pixel.asks_neighbours(),
+        machine: Machine::new(&pixel, d.uniforms, d.textures),
+        live: &d.live,
+        plain: d.live.depths == [0.0, 1.0],
+        kills: (pixel.blocks.iter()).any(|b| b.end == End::Kill),
+        spots: match cover {
+            Some(_) => &SPOTS,
+            None => &MIDDLE,
+        },
+        cover: cover.unwrap_or_default(),
+        to,
+    };
+    for n in 0..shape.pieces() {
+        let mut count = |pixels: Option<u64>| {
+            drawn.triangles += u32::from(pixels.is_some());
+            drawn.pixels += pixels.unwrap_or(0);
         };
-        for n in 0..shape.pieces() {
-            let mut count = |pixels: Option<u64>| {
-                drawn.triangles += u32::from(pixels.is_some());
-                drawn.pixels += pixels.unwrap_or(0);
-            };
-            match d.topology.corners() {
-                1 => count(painter.point(shape.piece::<1>(n)?[0])?),
-                2 => {
-                    let [a, b] = shape.piece(n)?;
-                    if let Some(part) = shorten([a, b]) {
-                        count(painter.line(&part, a)?);
-                    }
+        match d.topology.corners() {
+            1 => count(painter.point(shape.piece::<1>(n)?[0])?),
+            2 => {
+                let [a, b] = shape.piece(n)?;
+                if let Some(part) = shorten([a, b]) {
+                    count(painter.line(&part, a)?);
                 }
-                _ => {
-                    let [a, b, c] = shape.piece(n)?;
-                    for part in clip([a, b, c]) {
-                        count(painter.triangle(&part, a)?);
-                    }
+            }
+            _ => {
+                let [a, b, c] = shape.piece(n)?;
+                for part in clip([a, b, c]) {
+                    count(painter.triangle(&part, a)?);
                 }
             }
         }
-        Ok(drawn)
     }
+    Ok(drawn)
 }
 
 /// The corners of a draw, worked out.
@@ -168,6 +216,21 @@ fn piece(t: Topology, n: usize) -> [usize; 3] {
         Topology::Points => [n; 3],
         Topology::Lines => [n * 2, n * 2 + 1, 0],
         Topology::LineStrip => [n, n + 1, 0],
+    }
+}
+
+impl Topology {
+    /// The same without neighbours: points, lines or triangles each with
+    /// corners of their own, and which of `count` vertices those are.
+    pub fn alone(self, count: usize) -> (Self, Vec<u32>) {
+        let each = self.corners();
+        let all = (0..pieces(self, count)).flat_map(|n| piece(self, n).into_iter().take(each));
+        let all = all.map(|n| n as u32).collect();
+        match each {
+            1 => (Topology::Points, all),
+            2 => (Topology::Lines, all),
+            _ => (Topology::Triangles, all),
+        }
     }
 }
 
@@ -241,6 +304,14 @@ pub fn corners(p: &Pipeline, d: &Draw) -> Result<Vec<f32>, &'static str> {
         }
     }
     Ok(all)
+}
+
+/// The same once for each vertex: which of them each number of the draw is,
+/// and all they put out.
+pub(crate) fn finished(p: &Pipeline, d: &Draw) -> Result<(Vec<u32>, Vec<Corner>), &'static str> {
+    let shape = Shape::new(p, d)?;
+    let at = |v: &u32| shape.known.binary_search(v).unwrap_or(0) as u32;
+    Ok((shape.list.iter().map(at).collect(), shape.corners))
 }
 
 /// The part of the picture that may change: left, top, right, bottom.
@@ -428,8 +499,24 @@ struct Painter<'a, 'b, 'c> {
     plain: bool,
     /// The pixel program may leave some out.
     kills: bool,
+    /// Where a pixel is asked whether it is covered: once or four times.
+    spots: &'static [[i64; 2]],
+    cover: Cover,
     to: &'b mut Target<'c>,
 }
+/// In 1/256 of a pixel.
+const MIDDLE: [[i64; 2]; 1] = [[128; 2]];
+const SPOTS: [[i64; 2]; 4] = {
+    let mut all = [[0; 2]; 4];
+    let mut n = 0;
+    while n < 4 {
+        all[n] = [FOUR[n][0] as i64 * 16, FOUR[n][1] as i64 * 16];
+        n += 1;
+    }
+    all
+};
+/// For each of a pixel's samples, or its one middle.
+type Each<T> = [T; 4];
 
 /// A number over the triangle: at the first corner, and how much of the
 /// way to the second and the third.
@@ -486,6 +573,42 @@ impl Painter<'_, '_, '_> {
         o.slope * size(across).max(size(down)) + o.steps * step
     }
 
+    /// Which pixels of a tile have which samples where `good` says, within
+    /// left, top, right and bottom.
+    fn covered(
+        &self,
+        (tx, ty): (i32, i32),
+        [left, top, right, bottom]: [i32; 4],
+        good: impl Fn([i64; 2]) -> bool,
+    ) -> Each<u16> {
+        let mut all = [0; 4];
+        for i in 0..N {
+            let (x, y) = in_tile(tx, ty, i);
+            if x < left || x >= right || y < top || y >= bottom {
+                continue;
+            }
+            for (to, spot) in all.iter_mut().zip(self.spots) {
+                let at = [i64::from(x) * 256 + spot[0], i64::from(y) * 256 + spot[1]];
+                *to |= u16::from(good(at)) << i;
+            }
+        }
+        all
+    }
+
+    /// Depths at the samples: what they are in the middles, and how they
+    /// change across and down.
+    fn depths(&self, middle: &Lanes, across: f32, down: f32) -> Each<Lanes> {
+        let mut all = [*middle; 4];
+        for (to, spot) in all.iter_mut().zip(self.spots) {
+            if self.spots.len() > 1 {
+                let [x, y] = spot.map(|v| (v - 128) as f32 / 256.0);
+                *to = lanes::add(to, &splat(x * across + y * down));
+            }
+            *to = lanes::min(&lanes::max(to, &[0; N]), &splat(1.0));
+        }
+        all
+    }
+
     fn point(&mut self, c: &Corner) -> Result<Option<u64>, &'static str> {
         // Only the near and the far end cut points; a square that begins
         // outside is still seen.
@@ -497,25 +620,25 @@ impl Painter<'_, '_, '_> {
         let size = size.clamp(1.0, MOST_POINT);
         let half = i64::from((size * 128.0) as u32);
         let middle = self.on_screen(c);
-        // The pixels whose middles are inside, the left and the upper edge
-        // with it.
+        // The pixels it reaches.
         let ends = |n: usize| {
-            let first = |v: i64| ((v + 127) >> 8).clamp(-(1 << 20), 1 << 20) as i32;
+            let first = |v: i64| (v >> 8).clamp(-(1 << 20), 1 << 20) as i32;
             (
                 self.limits[n].max(first(middle[n] - half)),
-                self.limits[n + 2].min(first(middle[n] + half)),
+                self.limits[n + 2].min(first(middle[n] + half) + 1),
             )
         };
         let ((left, right), (top, bottom)) = (ends(0), ends(1));
         let depth = splat(self.depth(c[2] / c[3]));
+        let deep = [depth; 4];
         let inputs = self.flat_inputs(c);
         let mut pixels = 0;
         for ty in (top & !3..bottom).step_by(4) {
             for tx in (left & !3..right).step_by(4) {
-                let inside = (0..N).fold(0u16, |all, i| {
-                    let (x, y) = in_tile(tx, ty, i);
-                    let good = x >= left && x < right && y >= top && y < bottom;
-                    all | u16::from(good) << i
+                // The left and the upper edge with it.
+                let inside = self.covered((tx, ty), [left, top, right, bottom], |at| {
+                    let n = [0, 1].map(|n| at[n] - middle[n]);
+                    n.iter().all(|v| (-half..half).contains(v))
                 });
                 let [x, y] = middles(tx, ty);
                 let within = |v: &Lanes, n: usize| {
@@ -527,7 +650,7 @@ impl Painter<'_, '_, '_> {
                 pixels += u64::from(self.pixels(
                     (tx, ty),
                     inside,
-                    place,
+                    (place, &deep),
                     true,
                     &inputs,
                     (&within[0], &within[1]),
@@ -563,6 +686,9 @@ impl Painter<'_, '_, '_> {
             }
         }
         let (start, long) = (a.map(|v| v as f32 / 256.0), way.map(|v| v as f32 / 256.0));
+        if self.spots.len() > 1 {
+            return self.broad_line([a, b], (q, z), &inputs);
+        }
         let whole = long[0] * long[0] + long[1] * long[1];
         let share = long.map(|v| v / whole);
 
@@ -612,8 +738,8 @@ impl Painter<'_, '_, '_> {
                 let depth = lanes::min(&lanes::max(&depth, &[0; N]), &splat(1.0));
                 pixels += u64::from(self.pixels(
                     at,
-                    inside,
-                    [x, y, depth, q.at(&second, &[0; N])],
+                    [inside, 0, 0, 0],
+                    ([x, y, depth, q.at(&second, &[0; N])], &[depth; 4]),
                     true,
                     &inputs,
                     (&second, &[0; N]),
@@ -623,6 +749,73 @@ impl Painter<'_, '_, '_> {
             if let (Some((x, y)), Some(at)) = (pixel, place) {
                 let bit = 1 << ((y & 3) * 4 + (x & 3));
                 tile = Some((at, tile.map_or(0, |t| t.1) | bit));
+            }
+        }
+        Ok(Some(pixels))
+    }
+
+    /// With several samples a line is a rectangle around the way from one
+    /// end to the other, as wide as a pixel. Its corners do not lie on the
+    /// grid of all others.
+    fn broad_line(
+        &mut self,
+        [a, b]: [[i64; 2]; 2],
+        (q, z): (Slope, Slope),
+        inputs: &[(u32, bool, Slope)],
+    ) -> Result<Option<u64>, &'static str> {
+        let way = [b[0] - a[0], b[1] - a[1]];
+        let whole = way[0] * way[0] + way[1] * way[1];
+        // How far along a place lies, times the line's length: from the
+        // first end on, up to the last. And how far beside, times the same:
+        // both squares are of 1/256 of a pixel, half a pixel is 128. The
+        // upper side belongs to it, or the left one of a line straight down.
+        let up = way[0] > 0 || way[0] == 0 && way[1] < 0;
+        let inside = |at: [i64; 2]| {
+            let from = [at[0] - a[0], at[1] - a[1]];
+            let along = from[0] * way[0] + from[1] * way[1];
+            let beside = way[0] * from[1] - way[1] * from[0];
+            let far = i128::from(beside) * i128::from(beside);
+            let edge = i128::from(whole) * (128 * 128);
+            let on = far == edge && (beside < 0) == up;
+            (0..whole).contains(&along) && (far < edge || on)
+        };
+        // No further than half a pixel from its ends.
+        let ends = |n: usize| {
+            let (low, high) = (a[n].min(b[n]) - 128, a[n].max(b[n]) + 128);
+            (
+                self.limits[n].max((low >> 8) as i32),
+                self.limits[n + 2].min((high >> 8) as i32 + 1),
+            )
+        };
+        let ((left, right), (top, bottom)) = (ends(0), ends(1));
+        let start = a.map(|v| v as f32 / 256.0);
+        let long = way.map(|v| v as f32 / 256.0);
+        let square = long[0] * long[0] + long[1] * long[1];
+        let share = long.map(|v| v / square);
+        let mut pixels = 0;
+        for ty in (top & !3..bottom).step_by(4) {
+            for tx in (left & !3..right).step_by(4) {
+                let limits = [left, top, right, bottom];
+                let inside = self.covered((tx, ty), limits, inside);
+                if inside == [0; 4] {
+                    continue;
+                }
+                let [x, y] = middles(tx, ty);
+                let part = |v: &Lanes, n: usize| {
+                    lanes::mul(&lanes::sub(v, &splat(start[n])), &splat(share[n]))
+                };
+                let second = lanes::add(&part(&x, 0), &part(&y, 1));
+                let deep = z.at(&second, &[0; N]);
+                let middle = lanes::min(&lanes::max(&deep, &[0; N]), &splat(1.0));
+                let deep = self.depths(&deep, z.1 * share[0], z.1 * share[1]);
+                pixels += u64::from(self.pixels(
+                    (tx, ty),
+                    inside,
+                    ([x, y, middle, q.at(&second, &[0; N])], &deep),
+                    true,
+                    inputs,
+                    (&second, &[0; N]),
+                )?);
             }
         }
         Ok(Some(pixels))
@@ -675,12 +868,7 @@ impl Painter<'_, '_, '_> {
         let ((left, right), (top, bottom)) = (ends(0), ends(1));
         // Each side: its value at a pixel's middle is over 0 inside; on
         // the side itself only for a top or a left one.
-        let sides = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| {
-            let (a, b) = (s[a], s[b]);
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let mine = dy < 0 || dy == 0 && dx > 0;
-            (a, dx, dy, i64::from(!mine))
-        });
+        let sides = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| side(s[a], s[b]));
         // The way to the second and the third corner, along x and y.
         let whole = area as f32 / 256.0;
         let way = |n: usize| {
@@ -691,11 +879,11 @@ impl Painter<'_, '_, '_> {
         let q = Slope::new(t.map(|c| 1.0 / c[3]));
         let deep = t.map(|c| self.depth(c[2] / c[3]));
         let z = Slope::new(deep);
-        let moved = self.offset(
-            deep,
+        let (across, down) = (
             z.1 * second.0 + z.2 * third.0,
             z.1 * second.1 + z.2 * third.1,
         );
+        let moved = self.offset(deep, across, down);
         let inputs: Vec<(u32, bool, Slope)> = (self.p.pixel.inputs.iter())
             .zip(&self.p.links)
             .map(|(i, &link)| {
@@ -715,19 +903,11 @@ impl Painter<'_, '_, '_> {
         let mut pixels = 0;
         for ty in (top & !3..bottom).step_by(4) {
             for tx in (left & !3..right).step_by(4) {
-                let place = |i: usize| in_tile(tx, ty, i);
-                let mut inside = 0u16;
-                for i in 0..N {
-                    let (x, y) = place(i);
-                    let middle = [i64::from(x) * 256 + 128, i64::from(y) * 256 + 128];
-                    let good = x >= left && x < right && y >= top && y < bottom;
-                    let good = good
-                        && sides.iter().all(|&(a, dx, dy, more)| {
-                            dx * (middle[1] - a[1]) - dy * (middle[0] - a[0]) >= more
-                        });
-                    inside |= u16::from(good) << i;
-                }
-                if inside == 0 {
+                let limits = [left, top, right, bottom];
+                let inside = self.covered((tx, ty), limits, |at| {
+                    sides.iter().all(|side| within(side, at))
+                });
+                if inside == [0; 4] {
                     continue;
                 }
                 let [x, y] = middles(tx, ty);
@@ -741,11 +921,12 @@ impl Painter<'_, '_, '_> {
                 if moved != 0.0 {
                     depth = lanes::add(&depth, &splat(moved));
                 }
+                let deep = self.depths(&depth, across, down);
                 let depth = lanes::min(&lanes::max(&depth, &[0; N]), &splat(1.0));
                 pixels += u64::from(self.pixels(
                     (tx, ty),
                     inside,
-                    [x, y, depth, q.at(&second, &third)],
+                    ([x, y, depth, q.at(&second, &third)], &deep),
                     front,
                     &inputs,
                     (&second, &third),
@@ -758,13 +939,21 @@ impl Painter<'_, '_, '_> {
     fn pixels(
         &mut self,
         (tx, ty): (i32, i32),
-        inside: u16,
-        place: [Lanes; 4],
+        inside: Each<u16>,
+        (place, deep): ([Lanes; 4], &Each<Lanes>),
         front: bool,
         inputs: &[(u32, bool, Slope)],
         (second, third): (&Lanes, &Lanes),
     ) -> Result<u32, &'static str> {
-        if inside == 0 {
+        let samples = self.spots.len();
+        let mut left = inside;
+        if samples > 1 {
+            let asked = |s: usize| self.cover.mask >> s & 1 != 0;
+            (0..samples)
+                .filter(|s| !asked(*s))
+                .for_each(|s| left[s] = 0);
+        }
+        if left == [0; 4] {
             return Ok(0);
         }
         let program = &self.p.pixel;
@@ -774,12 +963,13 @@ impl Painter<'_, '_, '_> {
             .find(|s| s.0 == Special::FragDepth);
         // What a program leaves out changes no stencil.
         let marks = self.p.state.stencil.is_some() && self.to.stencil.is_some();
-        let early = own.is_none() && !(marks && self.kills);
-        let mut left = inside;
+        let early = own.is_none() && !(marks && self.kills) && !self.cover.by_opacity;
         // As if before the program, which then need not run.
         if early {
-            left &= self.passes(tx, ty, left, &place[2], front);
-            if left == 0 {
+            for s in 0..samples {
+                left[s] &= self.passes(tx, ty, s, left[s], &deep[s], front);
+            }
+            if left == [0; 4] {
                 return Ok(0);
             }
         }
@@ -804,21 +994,17 @@ impl Painter<'_, '_, '_> {
                 _ => self.machine.regs[r] = [0; N],
             }
         }
+        let any = left.iter().fold(0, |all, one| all | one);
         let run = match self.squares {
-            true => squares(left),
-            false => left,
+            true => squares(any),
+            false => any,
         };
-        left &= self.machine.run(run)?;
-        let mut depth = place[2];
+        let alive = self.machine.run(run)?;
+        left.iter_mut().for_each(|one| *one &= alive);
+        let mut deep = *deep;
         if let Some(own) = own {
             let v = self.machine.regs[own.1 as usize];
-            depth = lanes::min(&lanes::max(&v, &[0; N]), &splat(1.0));
-        }
-        if !early {
-            left &= self.passes(tx, ty, left, &depth, front);
-        }
-        if left == 0 {
-            return Ok(0);
+            deep = [lanes::min(&lanes::max(&v, &[0; N]), &splat(1.0)); 4];
         }
         let mut color = [splat(0.0); 4];
         for o in program.outputs.iter().filter(|o| o.location == 0) {
@@ -826,8 +1012,40 @@ impl Painter<'_, '_, '_> {
             let v = lanes::max(v, &[0; N]);
             color[o.component as usize] = lanes::min(&v, &splat(1.0));
         }
+        if self.cover.by_opacity {
+            // 0 to 4 of them, from the first on.
+            let many = lanes::add(&lanes::mul(&color[3], &splat(4.0)), &splat(0.5));
+            let many = lanes::to_int(&many);
+            for (s, left) in left.iter_mut().enumerate() {
+                *left &= (0..N).fold(0, |all, i| all | u16::from(many[i] > s as u32) << i);
+            }
+        }
+        if self.cover.opaque {
+            color[3] = splat(1.0);
+        }
+        if !early {
+            for s in 0..samples {
+                left[s] &= self.passes(tx, ty, s, left[s], &deep[s], front);
+            }
+        }
+        for s in (0..samples).filter(|s| left[*s] != 0) {
+            self.write((tx, ty, s), left[s], &color, &deep[s]);
+        }
+        Ok(left.iter().map(|one| one.count_ones()).sum())
+    }
+
+    /// The colors and depths of a tile's sample, of those in `left`.
+    fn write(
+        &mut self,
+        (tx, ty, sample): (i32, i32, usize),
+        left: u16,
+        color: &[Lanes; 4],
+        depth: &Lanes,
+    ) {
+        let mut color = *color;
+        let above = sample * self.to.height as usize;
         let at = |i: usize| {
-            let (x, y) = (tx as usize + (i & 3), ty as usize + (i >> 2));
+            let (x, y) = (tx as usize + (i & 3), above + ty as usize + (i >> 2));
             (
                 y * self.to.pitch as usize + x,
                 y * self.to.width as usize + x,
@@ -862,12 +1080,21 @@ impl Painter<'_, '_, '_> {
                 to[z] = f32::from_bits(depth[i]);
             }
         }
-        Ok(left.count_ones())
     }
 
     /// Which of `lanes` pass the stencil's and the depth's test. Stencils
     /// are changed here.
-    fn passes(&mut self, tx: i32, ty: i32, lanes: u16, depth: &Lanes, front: bool) -> u16 {
+    fn passes(
+        &mut self,
+        tx: i32,
+        ty: i32,
+        sample: usize,
+        lanes: u16,
+        depth: &Lanes,
+        front: bool,
+    ) -> u16 {
+        // The sample's picture begins where that of the one before ends.
+        let ty = ty + sample as i32 * self.to.height as i32;
         let face = usize::from(!front);
         let rule = self.p.state.stencil.map(|s| s[face]);
         let (Some(rule), true) = (rule, self.to.stencil.is_some()) else {
@@ -940,6 +1167,19 @@ impl Painter<'_, '_, '_> {
         };
         (0..N).fold(0, |all, i| all | u16::from(pass[i] != 0) << i)
     }
+}
+
+/// A side of what is drawn, its corners given with the clock: where it
+/// begins, its way across and down, and the least of [`within`]'s number that
+/// is inside. On the side itself only a top or a left one is.
+type Side = ([i64; 2], i64, i64, i64);
+fn side(a: [i64; 2], b: [i64; 2]) -> Side {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let mine = dy < 0 || dy == 0 && dx > 0;
+    (a, dx, dy, i64::from(!mine))
+}
+fn within(&(a, dx, dy, more): &Side, at: [i64; 2]) -> bool {
+    dx * (at[1] - a[1]) - dy * (at[0] - a[0]) >= more
 }
 
 /// Pixel `i` of the four by four from there on.

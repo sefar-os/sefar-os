@@ -28,18 +28,27 @@ name=${NAME:-$name}
 work=$(mktemp -d build/gpu-trial.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 cp -R build/iso_root "$work/root"
+# The initrd from the stage: its large programs one by one after the rest
+# (docs/native-demand.md), then each read back and compared.
+pack() {
+  rm -f "$work/root/boot/initrd.tar.gz"
+  python3 -I scripts/pack-demand.py --level "${ZIP:-6}" "$work/stage" "$work/root/boot/initrd.tar.gz"
+  python3 -I scripts/test-demand.py "$work/root/boot/initrd.tar.gz" "$work/stage"
+}
 if [ "${INSTALL:-}" = test ]; then
   mkdir -p "$work/stage" build/drivers
-  tar -xzf "$work/root/boot/initrd.tar.gz" -C "$work/stage"
+  cp -R build/initrd/. "$work/stage/"
   mv "$work/stage/lib/drivers/bochs.sr" build/drivers/bochs.sr
-  COPYFILE_DISABLE=1 tar --format=ustar --owner=root:0 --group=root:0 -cf - -C "$work/stage" . \
-    | gzip -6 -n > "$work/root/boot/initrd.tar.gz"
+  pack
 elif [ -n "${BROWSER_ISO:-}" ]; then
   mkdir "$work/old" "$work/stage"
   xorriso -osirrox on -indev "$BROWSER_ISO" -extract /boot/initrd.tar.gz "$work/old.tar.gz" 2> /dev/null
   chmod u+w "$work/old.tar.gz"
   tar -xzf "$work/old.tar.gz" -C "$work/old"
-  tar -xzf "$work/root/boot/initrd.tar.gz" -C "$work/stage"
+  if [ ! -f "$work/old/bin/sefar-browser" ]; then
+    echo "$BROWSER_ISO packs the browser apart: name an image older than 0.68.0" >&2; exit 1
+  fi
+  cp -R build/initrd/. "$work/stage/"
   for f in ReadexPro.ttf headless_command_resources.pak headless_lib_data.pak headless_lib_strings.pak \
     icudtl.dat sefar-browser sefar-ui v8_context_snapshot.bin; do
     cp -R "$work/old/bin/$f" "$work/stage/bin/"
@@ -62,8 +71,7 @@ elif [ -n "${BROWSER_ISO:-}" ]; then
   # signed with the system's key for a test only.
   # TEST_DRIVER=1: with them, for QEMU only.
   if [ "${INSTALL:-}" = 1 ] && [ "${TEST_DRIVER:-0}" != 1 ]; then rm -rf "$work/stage"/lib/drivers/*; fi
-  COPYFILE_DISABLE=1 tar --format=ustar --owner=root:0 --group=root:0 -cf - -C "$work/stage" . \
-    | gzip "-${ZIP:-6}" -n > "$work/root/boot/initrd.tar.gz"
+  pack
 fi
 if [ -z "${INSTALL:-}" ]; then
 entry() {

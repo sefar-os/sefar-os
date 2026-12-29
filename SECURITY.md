@@ -30,5 +30,5 @@ Report a vulnerability privately, through GitHub's **Security → Report a vulne
 - There is no TLB-shootdown interrupt: memory a program gives back is reused only after every CPU has flushed (`kernel/src/memory/tlb.rs`), and until then its other threads may still reach it.
 - Some waits still look again at every timer tick instead of being woken. A process can stall itself (for example by writing to a full pipe it reads itself), but it should not stall the kernel.
 - The audit log on disk is a normal FAT file: the kernel never lets a sandboxed process write it, but an unsandboxed process can.
-- `unsafe` code: 387 sites in about 45 500 kernel lines (`tools/unsafe-report.sh`). Clippy refuses a block without a `// SAFETY:` comment, but nobody independent has reviewed them.
+- `unsafe` code: 391 sites in about 46 400 kernel lines (`tools/unsafe-report.sh`). Clippy refuses a block without a `// SAFETY:` comment, but nobody independent has reviewed them.
 - The security tests run in QEMU. The system has been started on three real computers ([HARDWARE.md](HARDWARE.md)); only the display card is held to its own memory (Intel VT-d, `kernel/src/iommu.rs`): every other device, or a driver in the kernel that programs one wrongly, can reach all memory.

@@ -14,7 +14,7 @@ log.write_text('')
 probe = '--functions' in sys.argv
 vm = ['qemu-system-x86_64', '-machine', 'q35', '-cpu', 'max', '-m', '3G', '-smp', '2',
       '-drive', 'if=pflash,format=raw,readonly=on,file=/opt/homebrew/share/qemu/edk2-x86_64-code.fd',
-      '-cdrom', 'build/sefar-settings-preview.iso', '-display', 'none', '-serial', 'file:' + str(log),
+      '-cdrom', 'build/sefar-settings-0.66.2-test.iso', '-display', 'none', '-serial', 'file:' + str(log),
       '-monitor', 'stdio', '-no-reboot']
 if probe:
     work = tempfile.TemporaryDirectory(dir='build')
@@ -66,7 +66,7 @@ def test(ar, light):
         if i == 14:
             click(920 if ar else 355, 686, 0.8)
             previous = None
-        y = 173 + 34 * (i if i < 14 else i - 4) + 13 * sum((i >= k for k in (5, 9, 11)))
+        y = 173 + 34 * (i if i < 14 else i - 4) + 13 * sum((i >= k for k in (5, 9, 11, 14)))
         num = len(lines())
         expected = f'[settings] page {n} ar={str(ar).lower()} light={str(light).lower()}'
         for attempt in range(2):
@@ -114,6 +114,7 @@ def matrix():
                 region = b''.join((data[(y * 1280 + left) * 3:(y * 1280 + left + 630) * 3] for y in range(110, 150)))
                 titles.add(sha256(region).digest())
             assert len(titles) == len(pages), (lang, mode, len(titles))
+    assert 'SEFAR STOPPED' not in log.read_text(errors='replace')
     print('MATRIX COMPLETE')
 def boot():
     for i in range(240):
@@ -139,12 +140,16 @@ def options():
     click(265, 620, 3)
     shot('fat-storage')
     click(267, 538)
-    click(1048, 341)
-    click(1048, 300)
+    click(1024, 483)
+    click(1046, 526)
     click(266, 356)
-    click(1048, 385)
-    click(1048, 341)
+    click(1046, 273)
+    click(1046, 218)
     shot('fat-controls')
+    for x,y,level in [(895,430,1),(958,433,2),(1034,450,3),(750,470,0),(895,430,1)]:
+        click(x,y,1)
+        assert lines()[-1] == f'[settings] text level {level}', lines()[-3:]
+        shot(f'reading-level-{level}')
     click(265, 207, 1)
     click(765, 241, 8)
     shot('single-night')
@@ -154,7 +159,7 @@ def options():
 
 def check_saved():
     cfg = sp.check_output(['mtype', '-i', disk, '::/desktop.cfg'], text=True).splitlines()
-    for option in ['seconds=1', 'clock12=1', 'contrast=1', 'reduced=1']:
+    for option in ['reading=1', 'seconds=1', 'clock12=1', 'contrast=1', 'reduced=1']:
         assert option in cfg, (option, cfg)
 
 try:
@@ -169,17 +174,19 @@ try:
         boot()
         click(266, 356)
         shot('after-reboot')
+        click(804,430,1)
+        assert lines()[-1] == '[settings] text level 0', lines()[-3:]
         # Switches should still be on. Switching back must persist zeros.
-        click(1048, 385)
-        click(1048, 341)
+        click(1046, 273)
+        click(1046, 218)
         click(267, 538)
-        click(1048, 341)
-        click(1048, 300)
+        click(1024, 483)
+        click(1046, 526)
         wait(2)
         q.terminate()
         q.wait()
         cfg = sp.check_output(['mtype', '-i', disk, '::/desktop.cfg'], text=True).splitlines()
-        for option in ['seconds=0', 'clock12=0', 'contrast=0', 'reduced=0']:
+        for option in ['reading=0', 'seconds=0', 'clock12=0', 'contrast=0', 'reduced=0']:
             assert option in cfg, (option, cfg)
         print('PASS: toggles persisted through a second ISO boot')
     else:

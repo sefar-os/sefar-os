@@ -21,6 +21,7 @@ extern crate self as sefar_3d;
 extern crate std;
 
 mod check;
+mod finished;
 mod lanes;
 #[cfg(test)]
 mod more_tests;
@@ -37,7 +38,8 @@ pub mod wire;
 pub use check::{
     check, draw_crossing, draw_endless, draw_endless_corners, test_numbers, test_programs,
 };
-pub use raster::{Raw, Reference, corners, raw_corners};
+pub use finished::{Finished, finish, together};
+pub use raster::{Cover, FOUR, Raw, Reference, corners, four, raw_corners};
 pub use run::Machine;
 pub use shader::{PUSH, Program, Stage};
 pub use texture::{Layout, Levels, Look, MOST_SIDE, MOST_TEXTURES, Small, Texture, Wrap};

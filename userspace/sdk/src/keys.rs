@@ -12,7 +12,7 @@
 /// A key typed in the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
-    /// A character.
+    /// A character; a line break is Alt and Enter.
     Char(char),
     /// Ctrl and a letter, in lower case: Ctrl+C is `Ctrl('c')`.
     Ctrl(char),
@@ -34,6 +34,7 @@ pub enum Key {
 // Modifier masks of the server's keymap.
 pub(crate) const SHIFT: u32 = 1;
 pub(crate) const CTRL: u32 = 4;
+pub(crate) const ALT: u32 = 8;
 
 /// The key a Linux key code `code` is, with modifiers `mods` held.
 pub(crate) fn from_linux(code: u32, mods: u32) -> Option<Key> {
@@ -41,6 +42,7 @@ pub(crate) fn from_linux(code: u32, mods: u32) -> Option<Key> {
         1 => Key::Escape,
         14 => Key::Backspace,
         15 => Key::Tab,
+        28 if mods & ALT != 0 => Key::Char('\n'),
         28 => Key::Enter,
         102 => Key::Home,
         103 => Key::Up,

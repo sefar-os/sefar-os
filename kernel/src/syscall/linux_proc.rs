@@ -1166,7 +1166,10 @@ pub fn epoll_ctl(p: &Process, epfd: u64, op: u64, fd: u64, ev: u64) -> KResult<u
             },
             _ => Err(Errno::Inval),
         }
-    })
+    })?;
+    // A newly armed descriptor may already be ready.
+    sched::io_event();
+    Ok(0)
 }
 
 /// How many microseconds a call may wait; `None`: for ever.
@@ -1181,6 +1184,7 @@ pub fn epoll_wait(p: &Process, epfd: u64, out: u64, max: u64, timeout: Timeout) 
     let deadline = timeout.map(|us| p.clock_us().saturating_add(us));
     loop {
         let seq = crate::sched::io_seq();
+        let mut notified = !p.is_linux();
         let found = with_epoll(p, epfd, |ep| {
             let mut set = ep.set.lock();
             let mut found: Vec<(u32, u64)> = Vec::new();
@@ -1193,6 +1197,10 @@ pub fn epoll_wait(p: &Process, epfd: u64, out: u64, max: u64, timeout: Timeout) 
                     gone.push(fd);
                     continue;
                 };
+                if e.0 == 0 {
+                    continue;
+                }
+                notified = notified && f.reports_ready();
                 let mut rev = 0;
                 if e.0 & EPOLLIN != 0 && f.ready() {
                     rev |= EPOLLIN;
@@ -1223,7 +1231,18 @@ pub fn epoll_wait(p: &Process, epfd: u64, out: u64, max: u64, timeout: Timeout) 
         }
         process::check_interrupt()?;
         crate::sched::stats::NAP_EPOLL.inc();
-        sched::io_wait_until(seq, sched::next_look(deadline.map(|d| p.wait_end(d))));
+        let end = deadline.map(|d| p.wait_end(d));
+        // Keep exact short timeouts. For native event-driven IPC, wait for
+        // an event with a bounded fallback for fd replacement and signals.
+        let until = if notified {
+            // Indefinite event waits can stay asleep through more idle ticks.
+            let fallback = if end.is_none() { 100_000 } else { 50_000 };
+            end.unwrap_or(u64::MAX)
+                .min(crate::time::uptime_us().saturating_add(fallback))
+        } else {
+            sched::next_look(end)
+        };
+        sched::io_wait_until(seq, until);
     }
 }
 

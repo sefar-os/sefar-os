@@ -30,7 +30,53 @@ fn crypto_ok() -> bool {
             == "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
 }
 
-fn main(_args: &[&str]) -> i32 {
+fn main(args: &[&str]) -> i32 {
+    // Optional fixture on the disposable FAT test disk. No user app is installed.
+    const ID: &str = "org.sefar.check";
+    const PATH: &str = "/disk/apps/org.sefar.check/program";
+    if args.first() == Some(&ID) {
+        if os::open("/disk/HOST.TXT", o::READ) != Err(EACCES) {
+            return 21;
+        }
+        // Messages go out, and nothing comes in.
+        if os::write(1, b"limits: a message\n").is_err()
+            || os::read(1, &mut [0]).is_ok()
+            || os::read(0, &mut [0]).is_ok()
+        {
+            return 28;
+        }
+        // The language and the colours: read, never written.
+        if os::open("/disk/desktop.cfg", o::READ) == Err(EACCES)
+            || os::open("/disk/desktop.cfg", o::WRITE | o::CREATE) != Err(EACCES)
+        {
+            return 27;
+        }
+        if os::open("/tmp/not-allowed", o::WRITE | o::CREATE) != Err(EACCES) {
+            return 22;
+        }
+        if os::spawn("/bin/hello", &["hello"], os::INHERIT, os::INHERIT) != Err(EACCES) {
+            return 23;
+        }
+        return match os::socket(os::SOCK_TCP) {
+            Err(EACCES) => 0,
+            Ok(_) => 1,
+            _ => 24,
+        };
+    }
+    if args.contains(&"--limits") {
+        if os::open("/disk/HOST.TXT", o::READ).is_err() {
+            return 25;
+        }
+        for (mask, expected) in [(0, 0), (cap::NET, 1), (0, 0)] {
+            let result = os::spawn_limited(PATH, ID, mask | cap::FS_WRITE).and_then(os::wait);
+            os::println!("limits result {:?}", result);
+            if result != Ok(expected) {
+                return 26;
+            }
+        }
+        os::println!("LIMITS PASS");
+        return 0;
+    }
     // 100: password-hashing primitives match the published test vectors
     if !crypto_ok() {
         return 100;

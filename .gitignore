@@ -13,5 +13,9 @@ __pycache__/
 /examples/*/target
 /examples/*/out
 /examples/*/.sefar-sdk
+/apps/*/target
+/apps/*/out
+/apps/*/.sefar-sdk
+/apps/*/*/target
 # its name before 0.60.0 (ssdk was msdk)
 /examples/*/.miux-sdk

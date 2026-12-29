@@ -14,8 +14,8 @@ file     the big disk updates itself from a signed .update file; a changed
          file is refused. Then the new one starts; with the space bar the one
          before; and by itself the one before, once the new one is damaged.
 
-old      installs an ISO from before all this, or one with Limine, and
-         updates it from NEWER_ISO.
+old      installs an older ISO, also one from before all this or one with
+         Limine, and updates it from NEWER_ISO. TEST_BUS=sata: a SATA disk.
 
 usb and file can run at the same time, after prepare; so can old.
 
@@ -23,12 +23,16 @@ Usage: test-system-update.py ISO NEWER_ISO prepare|usb|file|old
 Both ISOs: LOADER=sefar BOOT_MENU=none, with SEFAR_VERSION=0.62.0
 and 0.63.0. Needs build/dev-system.key and the SDK's ssdk (make sdk).
 """
-import concurrent.futures, gzip, hashlib, io, os, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, threading, time
+import concurrent.futures, gzip, hashlib, io, os, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, threading, time, zlib
 
 iso, newer, stage = sys.argv[1:4]
 DIR = "build/update-test"
 # Names of this run's files: "old" can run for two images at the same time.
 RUN = stage + "-" + os.path.basename(iso).removesuffix(".iso") if stage == "old" else stage
+# TEST_BUS=sata (for "old"): the disk is a SATA one.
+SATA = os.environ.get("TEST_BUS") == "sata"
+DISK = "sata0" if SATA else "nvme0"
+RUN += "-sata" * SATA
 PASSWORD = "rootpw-42"  # only this test's
 OVMF = "/opt/homebrew/share/qemu/edk2-x86_64-code.fd"
 fails = 0
@@ -67,7 +71,8 @@ class Machine:
             args += ["-drive", f"file={cd},format=raw,if=none,id=cd,media=cdrom,readonly=on",
                      "-device", "ide-cd,bus=ide.2,drive=cd,bootindex=0"]
         for i, d in enumerate(disks):
-            args += ["-drive", f"file={d},format=raw,if=none,id=d{i}", "-device", f"nvme,serial=sefar{i},drive=d{i}"]
+            device = f"ide-hd,bus=ide.{i},drive=d{i}" if SATA else f"nvme,serial=sefar{i},drive=d{i}"
+            args += ["-drive", f"file={d},format=raw,if=none,id=d{i}", "-device", device]
         self.q = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1)
         self.tty = socket.socket(socket.AF_UNIX)
@@ -176,13 +181,15 @@ def in_initrd(initrd, name):
 
 def with_version(initrd, version):
     """The same initrd as version `version`: as an update a day later."""
-    data = bytearray(gzip.decompress(initrd))
+    # The tar, and after it the programs packed one by one: these stay as they are.
+    first = zlib.decompressobj(31)
+    data = bytearray(first.decompress(initrd))
     with tarfile.open(fileobj=io.BytesIO(bytes(data))) as t:
         m = next(m for m in t if m.name.lstrip("./") == "share/install/version")
     new = version.encode() + b"\n"
     assert len(new) == m.size
     data[m.offset_data:m.offset_data + m.size] = new
-    return gzip.compress(bytes(data), 1)
+    return gzip.compress(bytes(data), 1) + first.unused_data
 
 
 def server_cd(image):
@@ -272,17 +279,19 @@ def usb():
 
 
 def old():
-    """A disk installed by an image from before all this (ISO: Sefar Boot or
-    Limine, files in /boot, no version) gets NEWER from USB."""
+    """A disk installed by any older image (ISO: also one from before all
+    this, with Sefar Boot or Limine, files in /boot, no version) gets NEWER
+    from USB."""
     disk = f"{DIR}/{RUN}.img"
     with open(disk, "wb") as f:
         f.truncate(9 << 30)
     m = Machine([disk], server_cd(iso), mem="1536M")
     m.login(first=True)
-    check(m.run("install --yes nvme0", "Done. Sefar OS is installed on nvme0.", 120), "installed by the old image")
+    check(m.run(f"install --yes {DISK}", f"Done. Sefar OS is installed on {DISK}.", 120), "installed by the old image")
     m.stop()
-    check(get(disk, "boot/kernel") is not None and get(disk, "boot/a/kernel") is None, "its files are where they were then")
-    before = [hashlib.sha256(get(disk, f"boot/{f}")).digest() for f in ("kernel", "initrd.tar.gz")]
+    # /boot in the images from before 0.62.0, /boot/a since then.
+    place = "boot" if get(disk, "boot/kernel") else "boot/a"
+    before = [hashlib.sha256(get(disk, f"{place}/{f}")).digest() for f in ("kernel", "initrd.tar.gz")]
     server(disk)
     m = Machine([disk], mem="1536M")
     check(m.login(first=True), "the old system starts")
@@ -291,14 +300,14 @@ def old():
     m.stop()
     m = Machine([disk], server_cd(newer))
     m.login()
-    check(m.run("install --yes --update nvme0", "Done. The new version starts", 200), "updated")
+    check(m.run(f"install --yes --update {DISK}", "Done. The new version starts", 200), "updated")
     m.stop()
     text = menu(disk)
     print(text)
     check(get(disk, MENUS[1]) is None, "only Sefar Boot's menu is there")
     kept = "previous: yes" in text
     if kept:
-        check(before == [hashlib.sha256(get(disk, f"boot/{f}")).digest() for f in ("kernel", "initrd.tar.gz")], "the old version's files stay")
+        check(before == [hashlib.sha256(get(disk, f"{place}/{f}")).digest() for f in ("kernel", "initrd.tar.gz")], "the old version's files stay")
     server(disk)
     updated(disk)
     if kept:

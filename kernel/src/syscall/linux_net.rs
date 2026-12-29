@@ -56,11 +56,15 @@ pub fn socket(p: &Process, domain: u64, ty: u64, _proto: u64) -> KResult<u64> {
         }
         return install(p, unix::socket(), ty);
     }
-    let (net, uid) = {
+    let (net, uid, agent_permits) = {
         let s = p.sandbox.lock();
-        (s.require(process::cap::NET).is_ok(), s.uid)
+        (
+            s.require(process::cap::NET).is_ok(),
+            s.uid,
+            s.read_roots.is_none(),
+        )
     };
-    if !net && !crate::consent::any_net_permit(uid) {
+    if !net && !(agent_permits && crate::consent::any_net_permit(uid)) {
         return Err(Errno::Acces);
     }
     if domain != AF_INET {

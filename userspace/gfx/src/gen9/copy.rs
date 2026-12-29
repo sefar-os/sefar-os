@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Copies by the blitter: window layers into the scene, the scene to the
-//! screen. Tints need the render engine (`draw.rs`), which runs the same way.
+//! screen. Tints need the render engine (`draw.rs`), which runs the same way,
+//! and so does what programs draw (`card.rs`).
 //!
 //! The blitter is used in its ring mode (volume 2c, GFX_MODE bit 15 clear;
 //! volume 6, "Ring Buffer Scheduling"): one page of commands, started and
@@ -10,10 +11,14 @@
 //! above the CPU's window. What the card can reach through them is decided
 //! by the kernel (VT-d): this driver's pages, the banks of the picture, the
 //! firmware's memory.
-use super::{Done, Io, PAGE, Rect, wait};
+use super::{Done, Io, PAGE, Rect, Stages, times::lap, wait};
 
+#[path = "card.rs"]
+pub mod card;
 #[path = "draw.rs"]
 mod draw;
+#[path = "private.rs"]
+mod private;
 
 /// Graphics addresses. The ring must lie below 512 MiB, the CPU's window
 /// ends at 256 MiB, and the smallest address table covers 1 GiB.
@@ -28,7 +33,7 @@ pub const END: u32 = BANK + BANKS as u32 * BANK_STEP;
 pub const AHEAD: u32 = 136;
 
 /// This driver's pages for the engines, in this order from `OWN`.
-pub const PAGES: usize = 13;
+pub const PAGES: usize = CONTEXT + CONTEXT_PAGES;
 const RING: usize = 0;
 const STATUS: usize = 1;
 const FENCE: usize = 2;
@@ -41,6 +46,12 @@ const POINTER: usize = 6;
 const DRAW_RING: usize = 10;
 const DRAW_STATUS: usize = 11;
 const STATE: usize = 12;
+/// What the test of private address tables needs.
+const SPACES: usize = 13;
+/// Where the render engine may keep its state (volume 6, "Overall Context
+/// Layout": 19 pages in ring mode), with room to spare.
+const CONTEXT: usize = SPACES + 2 * private::EACH;
+const CONTEXT_PAGES: usize = 32;
 /// Where the display finds it. It starts on 64 KiB, and the pages after it
 /// lead somewhere (volume 2c, CUR_BASE): to the scratch page.
 pub const POINTER_AT: u32 = OWN + (1 << 20);
@@ -53,6 +64,9 @@ struct Ring {
     page: usize,
     status: usize,
     fence: usize,
+    /// Another page where the fence may come out.
+    or_in: usize,
+    limit_us: u64,
     name: &'static str,
 }
 const BLIT: Ring = Ring {
@@ -60,6 +74,8 @@ const BLIT: Ring = Ring {
     page: RING,
     status: STATUS,
     fence: 0,
+    or_in: FENCE,
+    limit_us: JOB_US,
     name: "copy",
 };
 const DRAW: Ring = Ring {
@@ -67,6 +83,8 @@ const DRAW: Ring = Ring {
     page: DRAW_RING,
     status: DRAW_STATUS,
     fence: 32,
+    or_in: FENCE,
+    limit_us: JOB_US,
     name: "drawing",
 };
 impl Ring {
@@ -92,6 +110,11 @@ const PAT: u32 = 0x40e0;
 /// The blitter's own choice of caching. Bits 1:0: 0 as in the address
 /// table, 1 not cached.
 const MOCS: u32 = 0xcc00;
+
+/// The first address that led nowhere since it was cleared (volume 2c,
+/// "FAULT_REG", "FAULT_TLB_RD_DATA0"): what kind, and where.
+const FAULT: u32 = 0x4094;
+const FAULT_AT: u32 = 0x4b10;
 
 /// Rings of the render, video and enhancement engines.
 const OTHER_RINGS: [u32; 4] = [0x203c, 0x1_203c, 0x1_a03c, 0x1_c03c];
@@ -346,12 +369,13 @@ fn run(io: &mut impl Io, ring: Ring, words: usize, serial: u32) -> Done {
             // Volume 2a calls bit 2 of the fence's address the table to
             // use for one engine and part of the address for another:
             // either word will do.
-            if (0..2).any(|w| io.load(FENCE, ring.fence + w) == serial)
+            let there = |page| (0..2).any(|w| io.load(page, ring.fence + w) == serial);
+            if (there(FENCE) || ring.or_in != FENCE && there(ring.or_in))
                 && io.reg(ring.at(HEAD)) & 0x1f_fffc == tail
             {
                 return Ok(());
             }
-            if io.now().wrapping_sub(start) >= JOB_US {
+            if io.now().wrapping_sub(start) >= ring.limit_us {
                 io.say(format_args!(
                     "{} job {} stuck: head {:#x} of {:#x} (next {:#x}), at {:#x}, error {:#x}, \
                      fence {:#x} {:#x}, run {:#x}, units {:#x}",
@@ -368,8 +392,21 @@ fn run(io: &mut impl Io, ring: Ring, words: usize, serial: u32) -> Done {
                     // Which units are done. Not in these volumes; only read.
                     io.reg(ring.at(0x6c))
                 ));
+                // The same: the last command's first word, and why it was
+                // refused if it was.
+                io.say(format_args!(
+                    "{} job {}: command {:#x}, refused {:#x}, faults {:#x} {:#x} {:#x}",
+                    ring.name,
+                    serial,
+                    io.reg(ring.at(0x68)),
+                    io.reg(ring.at(0x64)),
+                    io.reg(FAULT),
+                    io.reg(FAULT_AT),
+                    io.reg(FAULT_AT + 4)
+                ));
                 return Err("the engine did not finish in time");
             }
+            io.meanwhile();
             core::hint::spin_loop();
         }
     };
@@ -382,6 +419,8 @@ fn run(io: &mut impl Io, ring: Ring, words: usize, serial: u32) -> Done {
 pub struct Engine {
     /// The render engine passed too, and every tint since.
     pub draws: Done,
+    /// The render engine works only with a place to keep its state.
+    pub(super) context: bool,
     serial: u32,
     /// A job did not end as it should: nothing more is sent.
     failed: bool,
@@ -390,6 +429,32 @@ pub struct Engine {
     /// Card address of the first own page.
     memory: u64,
     domains: Asked,
+    /// Since somebody last took them: jobs to the screen, from windows,
+    /// tints, for programs.
+    pub spent: [Stages; 4],
+    /// Microseconds the engines worked, all jobs together.
+    pub worked: u64,
+    now: Stages,
+    restarts: u32,
+    /// Commands that go in front of the next list.
+    ahead: Option<card::Ahead>,
+    /// What the tests found out: the way the near side is, whether all
+    /// pictures with programs were right, how an address table is loaded.
+    near: u32,
+    three: bool,
+    /// Textures came out right too.
+    looks: bool,
+    /// What else of a pixel program came out right.
+    uses: card::eu::Uses,
+    /// And of the rest: mixing, parts, levels, cubes.
+    more: card::three::More,
+    /// What a vertex program may use; none: the CPU runs them.
+    vertices: Option<card::eu::Uses>,
+    /// And of what else a page's drawing has.
+    pub rest: card::Rest,
+    route: Option<card::private::Route>,
+    apps: card::apps::Apps,
+    pace: card::clock::Pace,
 }
 
 impl Engine {
@@ -403,11 +468,27 @@ impl Engine {
         }
         let mut e = Self {
             draws: Err("not tested"),
+            context: false,
             serial: 0,
             failed: false,
             banks: [0; BANKS],
             memory,
             domains: [true; DOMAINS.len()],
+            spent: [Stages::default(); 4],
+            worked: 0,
+            now: Stages::default(),
+            restarts: 0,
+            ahead: None,
+            near: 1,
+            three: false,
+            looks: false,
+            uses: Default::default(),
+            more: Default::default(),
+            vertices: None,
+            rest: Default::default(),
+            route: None,
+            apps: Default::default(),
+            pace: Default::default(),
         };
         let mut asked = e.domains;
         awake(io, &mut asked, |io| {
@@ -495,6 +576,7 @@ impl Engine {
         if self.failed {
             return Err("the engine is not used any more");
         }
+        self.desktop_next(io);
         let mut asked = self.domains;
         let done = awake(io, &mut asked, |io| f(self, io));
         self.domains = asked;
@@ -531,7 +613,10 @@ impl Engine {
         for (i, w) in words.into_iter().enumerate() {
             io.store(RING, i, w);
         }
-        run(io, BLIT, words.len(), self.serial)
+        let mut at = io.now();
+        let done = run(io, BLIT, words.len(), self.serial);
+        lap(io, &mut at, &mut self.worked);
+        done
     }
 
     /// Scene to the screen.

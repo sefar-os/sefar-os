@@ -154,6 +154,8 @@ pub mod nr {
         CONFIG_LOAD = 91,
         /// Let go of the drive at /media/NAME, to pull it out.
         EJECT = 92,
+        INPUT_WAIT = 93,
+        SPAWN_LIMITED = 94,
     }
     // The C ABI already uses KILL for the POSIX signal operation.
     pub const TERMINATE: u64 = KILL;
@@ -189,7 +191,10 @@ pub extern "C" fn dispatch(f: &mut SyscallFrame) {
     // The desktop's slow calls are kept (/proc/sefar-locks); its sleep
     // between two passes of its loop is not one.
     let call = f.rax;
-    let timed = crate::input::owner() == p.pid && call != nr::SLEEP_MS && call != nr::YIELD;
+    let timed = crate::input::owner() == p.pid
+        && call != nr::INPUT_WAIT
+        && call != nr::SLEEP_MS
+        && call != nr::YIELD;
     let start = if timed { crate::time::now_us() } else { 0 };
     let desktop = crate::input::owner() == p.pid;
     if desktop {
@@ -295,6 +300,15 @@ pub extern "C" fn dispatch(f: &mut SyscallFrame) {
             crate::audit::record(&p, &String::from_utf8_lossy(&m));
             0
         }),
+        nr::INPUT_WAIT => {
+            if crate::input::owner() != p.pid {
+                Err(Errno::Acces)
+            } else {
+                crate::input::wait(a);
+                Ok(0)
+            }
+        }
+        nr::SPAWN_LIMITED => sys_spawn(&p, a, b, c, d, SpawnFiles::Limited(e)),
         nr::INPUT_POLL => sys_input_poll(&p, a, b),
         nr::MMAP_ANON => p.mmap_anon(a),
         nr::FD_READY => p.fd(a).map(|f| f.ready() as u64),
@@ -442,11 +456,15 @@ pub extern "C" fn dispatch(f: &mut SyscallFrame) {
         // A socket needs the network capability, or a permit for some
         // address (each destination is then checked on connect / send).
         nr::SOCKET => {
-            let (net, uid) = {
+            let (net, uid, agent_permits) = {
                 let s = p.sandbox.lock();
-                (s.require(process::cap::NET).is_ok(), s.uid)
+                (
+                    s.require(process::cap::NET).is_ok(),
+                    s.uid,
+                    s.read_roots.is_none(),
+                )
             };
-            if net || crate::consent::any_net_permit(uid) {
+            if net || (agent_permits && crate::consent::any_net_permit(uid)) {
                 Ok(())
             } else {
                 Err(Errno::Acces)
@@ -704,6 +722,7 @@ const WORKER_READS: [&[&str]; 7] = [
 ];
 
 enum SpawnFiles {
+    Limited(u64),
     Streams(u64, u64),
     Map(u64, u64),
     Worker(u64, u64),
@@ -739,7 +758,20 @@ fn sys_spawn(
     if jit && card {
         return Err(Errno::Inval);
     }
+    let keep = if let SpawnFiles::Limited(mask) = files {
+        if mask & !process::cap::ALL != 0 {
+            return Err(Errno::Inval);
+        }
+        mask
+    } else {
+        process::cap::ALL
+    };
     let fds = match files {
+        // Nothing of the desktop's: only a place for its own messages.
+        SpawnFiles::Limited(_) => {
+            let messages: FileRef = Arc::new(fs::file::Messages);
+            alloc::vec![None, Some(messages.clone()), Some(messages)]
+        }
         SpawnFiles::Streams(stdin, stdout) => {
             let pick = |fd: u64, default: u64| p.fd(if fd == INHERIT { default } else { fd });
             alloc::vec![
@@ -798,12 +830,55 @@ fn sys_spawn(
     sandbox.fs_as = None; // never inherited
     sandbox.driver_for = None;
     sandbox.audio = false;
+    sandbox.restrict(keep, None)?;
     sandbox.jit = jit;
     sandbox.card = card;
     if let Some((uid, roots)) = sandbox.spawn_as.take() {
         // Started for the person logged in: their uid, writes confined.
         sandbox.uid = uid;
         sandbox.write_roots = Some(roots);
+    }
+    if matches!(files, SpawnFiles::Limited(_)) {
+        // The desktop can only launch an installed program by its package id.
+        // Never replace existing file limits on behalf of another sandbox.
+        if !p.sandbox.lock().is_admin()
+            || sandbox.read_roots.is_some()
+            || sandbox.uid == 0 && sandbox.write_roots.is_some()
+        {
+            return Err(Errno::Acces);
+        }
+        let parts = fs::components(&path)?;
+        let ["disk", "apps", id, "program"] = parts.as_slice() else {
+            return Err(Errno::Inval);
+        };
+        if !sefar_manifest::valid_id(id) || argv.as_slice() != [*id] {
+            return Err(Errno::Inval);
+        }
+        let mut reads: Vec<Vec<String>> = WORKER_READS
+            .iter()
+            .map(|r| r.iter().map(|c| String::from(*c)).collect())
+            .collect();
+        reads.push(parts[..3].iter().map(|c| String::from(*c)).collect());
+        // The language and the colours, which the SDK reads at the start.
+        reads.push(alloc::vec!["disk".into(), "desktop.cfg".into()]);
+        let mut writes = Vec::new();
+        for socket in ["/run/wayland-0", "/run/audio/0"] {
+            let root: Vec<String> = fs::components(socket)?
+                .into_iter()
+                .map(String::from)
+                .collect();
+            reads.push(root.clone());
+            writes.push(root);
+        }
+        sandbox.restrict(
+            process::cap::FS_WRITE | process::cap::NET | process::cap::SPAWN,
+            Some(writes),
+        )?;
+        sandbox.read_roots = Some(reads);
+        // It draws its own window: with the graphics card too, as the kernel
+        // lets every program that shows something. What it starts does not.
+        sandbox.card = true;
+        crate::audit::record(p, &alloc::format!("launch {} caps={:#x}", id, sandbox.caps));
     }
     if worker {
         // Restrict the child's own copy before it can execute any user code.

@@ -61,6 +61,12 @@ pub(super) struct System {
     minute: u64,
 }
 
+// A short read must never turn a one-line edit into a truncated system file.
+fn complete(path: &str) -> Option<String> {
+    let size = os::stat(path).ok()?.size;
+    os::users::read_file(path).filter(|t| t.len() as u64 == size && !t.contains('\u{fffd}'))
+}
+
 impl System {
     pub fn read(&mut self) {
         self.text = os::users::read_file(FILE)
@@ -90,15 +96,22 @@ impl System {
     /// Write `text` and have the kernel take it.
     fn save(&mut self, text: String) -> bool {
         let done = (|| {
-            if let Some(now) = os::users::read_file(FILE) {
+            if os::stat(FILE).is_ok() {
+                let Some(now) = complete(FILE) else {
+                    return Err(os::Errno(5));
+                };
+                if now != self.text {
+                    return Err(os::Errno(5));
+                }
                 let mode = os::perm(FILE)?.1;
                 let _ = os::unlink(OLD);
                 crate::documents::write_over(OLD, now.as_bytes())?;
                 os::chmod(OLD, mode)?;
             }
             crate::documents::write_over(FILE, text.as_bytes())?;
+            os::config_load()?;
             let _ = os::unlink(OLD);
-            os::config_load()
+            Ok(())
         })();
         if let Err(e) = done {
             os::println!("[settings] system.cfg: {}", e);
@@ -109,8 +122,16 @@ impl System {
         true
     }
     fn change(&mut self, all: &[(&str, &str)]) -> bool {
-        self.read();
-        let mut text = self.text.clone();
+        let src = match os::stat(FILE) {
+            Ok(_) => complete(FILE),
+            Err(e) if e.0 == 2 && os::stat(OLD).is_err() => complete("/etc/system.cfg"),
+            _ => None,
+        };
+        let Some(mut text) = src else {
+            self.wrong = Some(FIELDS);
+            return false;
+        };
+        self.text.clone_from(&text);
         for (key, value) in all {
             text = machine::set(&text, key, value);
         }
@@ -179,6 +200,9 @@ impl Ui {
         }
         let a = &mut self.preferences.system;
         a.wrong = None;
+        if a.trial.is_some() && matches!(code, DHCP | HAND | APPLY) {
+            return true;
+        }
         match code {
             ZONE => {
                 let now = a.city();
@@ -334,7 +358,13 @@ impl Ui {
                 all[0].1 = "dhcp".into();
             }
             let all: Vec<(&str, &str)> = all.iter().map(|a| (a.0, &*a.1)).collect();
-            a.change(&all);
+            if !a.change(&all) {
+                // Keep the original address available for another attempt.
+                a.trial = Some((old, os::uptime_ms() + TRIAL));
+                os::println!("[settings] restoring the previous address failed; will retry");
+                return;
+            }
+            a.wrong = None;
             a.hand = a.get("net.mode").is_some_and(|m| m == "static");
             os::println!("[settings] the address before is back");
         }

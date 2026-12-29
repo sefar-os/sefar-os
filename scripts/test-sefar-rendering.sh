@@ -31,8 +31,11 @@ rustc --edition=2024 --test userspace/gfx/src/gen7_trace.rs -o "$out/gen7-trace"
 "$out/gen7-trace"
 rustc --edition=2024 --test userspace/gfx/src/gen7_notes.rs -o "$out/gen7-notes"
 "$out/gen7-notes"
-rustc --edition=2024 -O -C debug-assertions=on --test userspace/gfx/src/gen9.rs -o "$out/gen9"
-"$out/gen9"
+# Its model draws programs as the older card's does, whose own tests were
+# just run.
+SHADERS="$PWD/crates/sefar-3d/shaders" rustc --edition=2024 -O -C debug-assertions=on \
+  --test userspace/gfx/src/gen9.rs --extern sefar_3d="$out/libsefar_3d.rlib" -o "$out/gen9"
+"$out/gen9" --skip gen7::
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror \
   ports/chromium/ozone/sefar_display.cc ports/chromium/ozone/display_test.cc \
   -o "$out/display"

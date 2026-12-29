@@ -36,7 +36,7 @@ Usage: test-app-safety.py ISO APP.sr [session|viewer]
 ISO: built with CMDLINE_EXTRA=installed (build/login.iso). MEM=4G for one with
 Sefar Browser in it.
 """
-import gzip, io, os, random, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, time, zlib
+import os, random, re, shutil, socket, struct, subprocess, sys, tempfile, time, zlib
 
 out = "build/app-safety"
 PASSWORD, MARK = "test1234", "sefar-mark"
@@ -288,17 +288,26 @@ def taken_over(iso):
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["chmod", "-R", "u+w", tree], check=True)
     initrd = f"{tree}/boot/initrd.tar.gz"
-    old = tarfile.open(fileobj=io.BytesIO(gzip.decompress(open(initrd, "rb").read())))
-    editor = old.extractfile("./bin/editor").read()
-    made = io.BytesIO()
-    with tarfile.open(fileobj=made, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        for e in old:
-            data = old.extractfile(e).read() if e.isreg() else b""
-            if e.name == "./bin/images":
-                data = editor
-                e.size = len(data)
-            tar.addfile(e, io.BytesIO(data))
-    open(initrd, "wb").write(gzip.compress(made.getvalue(), 6, mtime=0))
+    # The tar, then the large programs one by one (scripts/pack-demand.py):
+    # the editor's again under the viewer's name.
+    first = zlib.decompressobj(31)
+    data = open(initrd, "rb").read()
+    first.decompress(data)
+    rest, programs = first.unused_data, {}
+    while rest:
+        extra, = struct.unpack_from("<H", rest, 10)
+        body, size = struct.unpack_from("<II", rest, 16)
+        end = 12 + extra + 2 + body
+        programs[rest[24:12 + extra].decode()] = size, rest[12 + extra + 2:end]
+        rest = rest[end:]
+    programs["images"] = programs["editor"]
+    out = data[:len(data) - len(first.unused_data)]
+    for name, (size, body) in programs.items():
+        meta = struct.pack("<II", len(body), size) + name.encode()
+        extra = b"SF" + struct.pack("<H", len(meta)) + meta
+        head = struct.pack("<BBBBIBBH", 31, 139, 8, 6, 0, 0, 255, len(extra)) + extra
+        out += head + struct.pack("<H", zlib.crc32(head) & 0xffff) + body
+    open(initrd, "wb").write(out)
     image = next(p for p in ["boot/limine/limine-uefi-cd.bin", "boot/sefar/efi.img"] if os.path.isfile(f"{tree}/{p}"))
     subprocess.run(["xorriso", "-as", "mkisofs", "-R", "-r", "-J", "--efi-boot", image, "-efi-boot-part",
                     "--efi-boot-image", "--protective-msdos-label", tree, "-o", new],

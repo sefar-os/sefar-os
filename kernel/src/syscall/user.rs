@@ -32,20 +32,23 @@ fn for_each_chunk(
     while v < end {
         // Untouched stack pages below the mapped stack are mapped now.
         // So are promised pages not touched yet.
-        if space.translate(v).is_none() {
+        let mut mapping = space.translate(v);
+        if mapping.is_none() {
             space.grow_stack(v).map_err(|_| Errno::NoMem)?;
             space
                 .fault_in(v & !(PAGE_SIZE - 1))
                 .map_err(|_| Errno::NoMem)?;
+            mapping = space.translate(v);
         }
-        let (_, fl) = space.translate(v).ok_or(Errno::Fault)?;
+        let (_, fl) = mapping.ok_or(Errno::Fault)?;
         // A copy-on-write page (after fork) gets its own copy first.
         if write && fl & flags::COW != 0 {
             space
                 .break_cow(v & !(PAGE_SIZE - 1))
                 .map_err(|_| Errno::NoMem)?;
+            mapping = space.translate(v);
         }
-        let (phys, fl) = space.translate(v).ok_or(Errno::Fault)?;
+        let (phys, fl) = mapping.ok_or(Errno::Fault)?;
         if fl & flags::USER == 0 || (write && fl & flags::WRITABLE == 0) {
             return Err(Errno::Fault);
         }
@@ -54,6 +57,21 @@ fn for_each_chunk(
         v += n as u64;
     }
     Ok(())
+}
+
+/// Write a packed tile with one address-space lock. Never copy from
+/// the device buffer after validation, only repeat the requested colour.
+pub(crate) fn solid_tile(addr: u64, pixels: usize, color: u32) -> Result<(), Errno> {
+    if addr % 4 != 0 || pixels > 256 * 256 {
+        return Err(Errno::Inval);
+    }
+    for_each_chunk(addr, pixels * 4, true, |ptr, n| {
+        for i in 0..n / 4 {
+            // SAFETY: the writable page chunk and both endpoints are word-aligned.
+            // No reference into potentially shared user memory is constructed.
+            unsafe { ptr.cast::<u32>().add(i).write(color) };
+        }
+    })
 }
 
 pub fn check_range(addr: u64, len: usize, write: bool) -> Result<(), Errno> {

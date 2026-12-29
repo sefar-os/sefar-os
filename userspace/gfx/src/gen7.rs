@@ -21,15 +21,53 @@ pub mod clock;
 mod eu;
 #[path = "gen7_private.rs"]
 pub mod private;
+#[path = "gen7_put.rs"]
+mod put;
 #[path = "gen7_speed.rs"]
 pub mod speed;
 #[path = "gen7_threads.rs"]
 pub mod threads;
 #[path = "gen7_3d.rs"]
 pub mod three;
+#[path = "gen7_times.rs"]
+mod times;
 use threads::Crew;
+use times::lap;
+pub use times::{Stages, Step};
 
 pub type Done<T = ()> = Result<T, &'static str>;
+
+/// What the files that know no card ask of the driver of one.
+const NAME: &str = "HD Graphics 4000";
+/// In the header of a message with colors: that a second color, depths or a
+/// mask come along (volume 4 part 1, "Render Target Write").
+const BESIDE_COLORS: u32 = 7 << 11;
+/// What only a build that asks for it does, until a real card has shown it.
+struct Built {
+    vertices: bool,
+    together: bool,
+    threads: bool,
+    clock: bool,
+    four: bool,
+}
+const BUILT: Built = Built {
+    vertices: cfg!(test) || option_env!("SEFAR_GEN7_VERTICES").is_some(),
+    together: cfg!(test) || option_env!("SEFAR_GEN7_TOGETHER").is_some(),
+    threads: cfg!(test) || option_env!("SEFAR_GEN7_THREADS").is_some(),
+    clock: cfg!(test) || option_env!("SEFAR_GEN7_CLOCK").is_some(),
+    four: cfg!(test) && option_env!("SEFAR_NO_FOUR").is_none()
+        || option_env!("SEFAR_GEN7_FOUR").is_some(),
+};
+/// 50 MHz each, as `clock` says.
+const STEPS: clock::Steps = clock::Steps {
+    asked: 25,
+    now: (8, 127),
+    each: 1,
+    limits: (24, 16),
+    between: false,
+};
+/// Commands that go in front of a job's own.
+type Ahead = [u32; 6];
 
 const PAGE: u32 = 4096;
 const GTT: u32 = 0x20_0000;
@@ -219,25 +257,6 @@ pub trait Io {
     fn depths(&mut self, _pages: usize) -> Option<u32> {
         None
     }
-}
-
-/// What is about to be done after a failure.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Step {
-    /// Turn the engine off.
-    Off = 1,
-    /// Restart it.
-    Restart,
-    /// It has: turn it off.
-    Restarted,
-    /// Try it.
-    Test,
-    /// It works, or is left alone: look at what faults there were.
-    Look,
-    /// Nothing: this is over.
-    Over,
-    /// Nothing, and the engine still hangs (`Io::hands_off`).
-    Left,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -638,44 +657,6 @@ impl Ring {
     }
 }
 
-/// Where the time of jobs went, in microseconds.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Stages {
-    pub jobs: u64,
-    /// Writing back the CPU's caches, before and after.
-    pub flush: u64,
-    /// Waking the engines up, and seeing them go to sleep.
-    pub wake: u64,
-    pub start: u64,
-    /// The engine itself.
-    pub work: u64,
-    pub stop: u64,
-    /// How often the render engine did not say it was awake.
-    pub drowsy: u64,
-}
-fn lap(io: &impl Io, at: &mut u64, sum: &mut u64) {
-    let now = io.now();
-    *sum += now.wrapping_sub(*at);
-    *at = now;
-}
-impl core::fmt::Display for Stages {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        let [flush, wake, start, work, stop] =
-            [self.flush, self.wake, self.start, self.work, self.stop]
-                .map(|us| us.checked_div(self.jobs).unwrap_or(0));
-        write!(
-            f,
-            "{} jobs, us each: caches {flush}, waking {wake}, starting {start}, \
-             the engine {work}, stopping {stop}",
-            self.jobs
-        )?;
-        match self.drowsy {
-            0 => Ok(()),
-            n => write!(f, "; not seen awake {n} times"),
-        }
-    }
-}
-
 /// The engines after their test. `draws`: the render engine passed too.
 pub struct Engine {
     pub draws: Done,
@@ -693,7 +674,7 @@ pub struct Engine {
     every: bool,
     serial: u32,
     /// Commands that go in front of the next job, in the same list.
-    ahead: Option<[u32; 6]>,
+    ahead: Option<Ahead>,
     /// What the tests found out: the way the near side is, whether all
     /// pictures with programs were right, how an address table is loaded.
     near: u32,
@@ -746,6 +727,18 @@ fn awake<T, D: Io>(io: &mut D, f: impl FnOnce(&mut D) -> Done<T>) -> Done<T> {
         }
     }
     result
+}
+
+/// The next of the larger tests begins: for a driver that writes that to the
+/// disk before.
+fn begins(_: &impl Io, _: core::fmt::Arguments) {}
+
+/// Before a draw with programs, while the engines are awake.
+fn may_draw(io: &impl Io) -> Done {
+    if !wait(io, WAKE_MODE, 32, 32) {
+        return Err("the render engine cannot be kept awake");
+    }
+    Ok(())
 }
 
 fn point(io: &mut impl Io, at: u32, card: u32) {
@@ -858,6 +851,11 @@ impl Engine {
         Ok(())
     }
 
+    /// Where addresses that are nobody's lead: a page of this driver.
+    fn nowhere(&self) -> u32 {
+        self.memory + SCRATCH as u32 * PAGE
+    }
+
     /// Before the banks go. The engines are off between jobs and forget
     /// their addresses at the start of each.
     pub fn detach(&mut self, io: &mut impl Io) {
@@ -867,7 +865,7 @@ impl Engine {
         self.slow_down(io);
         for n in 0..3 {
             for p in 0..core::mem::take(&mut self.banks[n]) {
-                point(io, bank(n) + p * PAGE, self.memory + SCRATCH as u32 * PAGE);
+                point(io, bank(n) + p * PAGE, self.nowhere());
             }
         }
         publish_table(io);
@@ -992,14 +990,7 @@ impl Engine {
 
     /// Add the job just done to its kind.
     fn count(&mut self, kind: usize) {
-        let (sum, n) = (&mut self.spent[kind], self.now);
-        sum.jobs += n.jobs;
-        sum.flush += n.flush;
-        sum.wake += n.wake;
-        sum.start += n.start;
-        sum.work += n.work;
-        sum.stop += n.stop;
-        sum.drowsy += n.drowsy;
+        self.spent[kind].add(self.now);
     }
 
     fn next(&mut self) -> Done<u32> {
@@ -1360,8 +1351,19 @@ impl<D: Io> Batch<'_, D> {
         self.emit(data);
     }
 
-    /// What every draw starts with. `state`: where its tables are.
-    fn open(&mut self, state: u32, vertices: Option<VertexStage>) {
+    /// So many samples a pixel, and which of them may change.
+    fn samples(&mut self, four: Option<u8>) {
+        let (many, places, mask) = match four {
+            Some(mask) => (2 << 1, three::rest::four::PLACES, mask.into()),
+            None => (0, 0, 1),
+        };
+        self.emit(&[0x790d_0002, many, places, 0]);
+        self.set(0x18, &[mask]);
+    }
+
+    /// What every draw starts with. `state`: where its tables are; `four`:
+    /// there are four samples a pixel, and these may change.
+    fn open(&mut self, state: u32, vertices: Option<VertexStage>, four: Option<u8>) {
         self.emit(&[0x6904_0000]); // the 3D pipeline
         self.emit(&[0x7a00_0003, 1 << 20 | 2, 0, 0, 0]);
         self.emit(&[0x7a00_0003, POST | 0xc1c, DRAW_DONE, 0, 0]); // drop old state
@@ -1377,8 +1379,11 @@ impl<D: Io> Batch<'_, D> {
             0,
             1,
         ]);
-        self.emit(&[0x790d_0002, 0, 0, 0]);
-        self.set(0x18, &[1]);
+        if four.is_some() {
+            // Another number only after the depths are out (11.4.2).
+            self.emit(&[0x7a00_0003, POST | 1, DRAW_DONE, 0, 0]);
+        }
+        self.samples(four);
         if vertices.is_some() {
             self.set(0x112, &[0]); // none of the vertex stage
         }
@@ -1414,7 +1419,18 @@ impl<D: Io> Batch<'_, D> {
 
     /// The picture's size, the triangles, and `serial` once every pixel is
     /// in memory. Returns how many words there are.
-    fn close(mut self, (w, h): (u32, u32), shape: u32, corners: u32, serial: u32) -> usize {
+    fn close(self, size: (u32, u32), shape: u32, corners: u32, serial: u32) -> usize {
+        self.close_with(size, shape, corners, serial, false)
+    }
+    /// `four`: from four samples a pixel back to one, for whoever comes next.
+    fn close_with(
+        mut self,
+        (w, h): (u32, u32),
+        shape: u32,
+        corners: u32,
+        serial: u32,
+        four: bool,
+    ) -> usize {
         // There are no push constants, which has to be said after room was
         // made for them and before the triangles (11.2.4).
         self.set(0x17, &[0; 6]);
@@ -1423,6 +1439,10 @@ impl<D: Io> Batch<'_, D> {
         // stalls: another kind must not follow the line before (1.10.4.1).
         self.emit(&[0x7a00_0003, POST | DEPTH_STALL, DRAW_DONE, 0, 0]);
         self.emit(&[0x7b00_0005, shape, corners, 0, 1, 0, 0]);
+        if four {
+            self.emit(&[0x7a00_0003, POST | 0x10a1, DRAW_DONE, 0, 0]);
+            self.samples(None);
+        }
         self.emit(&[0x7a00_0003, POST | 0x10a1, DRAW_DONE, serial, 0]);
         if self.n % 2 != 0 {
             self.emit(&[0]);
@@ -1433,14 +1453,14 @@ impl<D: Io> Batch<'_, D> {
 
 fn put_commands(
     io: &mut impl Io,
-    ahead: Option<[u32; 6]>,
+    ahead: Option<Ahead>,
     to: Option<(Surface, Rect)>,
     serial: u32,
 ) -> usize {
     let mut b = Batch { io, n: 0 };
     b.emit(ahead.as_ref().map_or(&[], |a| a));
     let state = own(STATE);
-    b.open(state, None);
+    b.open(state, None, None);
     // Corners are screen coordinates already, and there is no depth.
     b.set(0x13, &[0, 1 << 29, 2 << 25, 0, 0, 0]);
     b.set(0x14, &[1 << 29 | 1 << 11, 0]);
@@ -1484,4 +1504,4 @@ fn put_commands(
 
 #[cfg(test)]
 #[path = "gen7_tests.rs"]
-mod tests;
+pub mod tests;

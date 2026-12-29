@@ -4,6 +4,7 @@
 #include "sefar_frames.h"
 
 #include <map>
+#include <string>
 #include <utility>
 #include "base/command_line.h"
 #include "base/functional/bind.h"
@@ -23,9 +24,22 @@
 #include "ui/gfx/vsync_provider.h"
 #include "ui/ozone/platform/sefar/mojom/sefar_frames.mojom.h"
 
+// The Vulkan layer of Sefar (crates/sefar-vk). Not in every program that has
+// this file.
+extern "C" __attribute__((weak)) size_t sefar_vk_meter(char* to, size_t room);
+
 namespace ui::sefar {
 namespace {
 constexpr int kMostSide = 8192;
+constexpr size_t kMostMeter = 8192;
+
+std::string Meter() {
+  if (!sefar_vk_meter)
+    return std::string();
+  std::string lines(kMostMeter, '\0');
+  lines.resize(sefar_vk_meter(lines.data(), lines.size()));
+  return lines;
+}
 
 SkImageInfo Info(const gfx::Size& size) {
   return SkImageInfo::MakeN32Premul(size.width(), size.height());
@@ -56,7 +70,16 @@ class Source final : public mojom::FrameSource {
     base::AutoLock lock(way.lock);
     way.host = mojo::SharedRemote<mojom::FrameHost>(std::move(host));
   }
+  void Meter(MeterCallback done) override {
+    std::move(done).Run(sefar::Meter());
+  }
 };
+
+// In the browser, on its UI thread: the way to the process that draws.
+mojo::Remote<mojom::FrameSource>& TheSource() {
+  static base::NoDestructor<mojo::Remote<mojom::FrameSource>> source;
+  return *source;
+}
 
 class FarCanvas final : public SurfaceOzoneCanvas {
  public:
@@ -162,6 +185,7 @@ class Host final : public GpuPlatformSupportHost, public mojom::FrameHost {
       return;
     receiver_.reset();
     windows_.clear();
+    TheSource().reset();
   }
   void OnGpuServiceLaunched(int host_id, GpuHostBindInterfaceCallback binder,
                             GpuHostTerminateCallback) override {
@@ -171,7 +195,8 @@ class Host final : public GpuPlatformSupportHost, public mojom::FrameHost {
     host_id_ = host_id;
     receiver_.reset();
     windows_.clear();
-    mojo::Remote<mojom::FrameSource> source;
+    auto& source = TheSource();
+    source.reset();
     binder.Run(mojom::FrameSource::Name_,
                source.BindNewPipeAndPassReceiver().PassPipe());
     source->Start(receiver_.BindNewPipeAndPassRemote());
@@ -237,5 +262,17 @@ void AddFrameSource(mojo::BinderMap* binders) {
 }
 std::unique_ptr<GpuPlatformSupportHost> MakeFrameHost(Deliver deliver) {
   return std::make_unique<Host>(std::move(deliver));
+}
+void AskMeter(base::OnceCallback<void(const std::string&)> done) {
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("in-process-gpu")) {
+    std::move(done).Run(Meter());
+  } else if (TheSource().is_bound() && TheSource().is_connected()) {
+    TheSource()->Meter(base::BindOnce(
+        [](base::OnceCallback<void(const std::string&)> done,
+           const std::string& lines) {
+          std::move(done).Run(lines.substr(0, kMostMeter));
+        },
+        std::move(done)));
+  }
 }
 }  // namespace ui::sefar

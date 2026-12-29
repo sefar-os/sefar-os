@@ -17,6 +17,8 @@ use core::cell::Cell;
 
 /// What a password's characters are shown as.
 const DOT: char = '•';
+/// How a line break is shown.
+const BREAK: &str = "\u{21B5}";
 
 #[derive(Clone, Debug, Default)]
 pub struct Field {
@@ -26,6 +28,11 @@ pub struct Field {
     anchor: usize,
     /// A password: shown as dots, never copied or cut.
     pub secret: bool,
+    /// Laid out from the left whatever its letters are (a formula).
+    pub ltr: bool,
+    /// Line breaks are kept, and shown as `↵`: the field itself has one
+    /// line.
+    pub lines: bool,
     /// Pixels of the text that are left of the field: drawing keeps the
     /// caret in view.
     scroll: Cell<i32>,
@@ -55,7 +62,7 @@ impl Field {
 
     /// Another text, the caret after it.
     pub fn set(&mut self, text: &str) {
-        self.text = one_line(text);
+        self.text = self.kept(text);
         self.caret = self.text.len();
         self.anchor = self.caret;
     }
@@ -92,10 +99,20 @@ impl Field {
         Some(t)
     }
 
+    fn kept(&self, s: &str) -> String {
+        if !self.lines {
+            return one_line(s);
+        }
+        let s = s.replace("\r\n", "\n").replace(['\r', '\t'], " ");
+        s.chars()
+            .filter(|c| *c == '\n' || !c.is_control())
+            .collect()
+    }
+
     /// Type or paste: takes the selection's place. Line breaks become
-    /// spaces, other control characters are left out.
+    /// spaces (unless `lines`), other control characters are left out.
     pub fn insert(&mut self, s: &str) {
-        let s = one_line(s);
+        let s = self.kept(s);
         let (a, b) = self.selection();
         self.text.replace_range(a..b, &s);
         self.place(a + s.len(), false);
@@ -137,7 +154,7 @@ impl Field {
     /// The Left or Right key: one character (or word) that way on the
     /// screen, which in Arabic text is the other way in the text.
     pub fn arrow(&mut self, right: bool, word: bool, select: bool) {
-        let forward = right != super::is_rtl(&self.text);
+        let forward = right != (!self.ltr && super::is_rtl(&self.text));
         let (a, b) = self.selection();
         let to = match (a < b && !select, forward) {
             // Without Shift a selection ends at its edge.
@@ -180,15 +197,25 @@ impl Field {
     fn drawn(&self, plain: bool) -> Cow<'_, str> {
         if self.secret && !plain {
             Cow::Owned(self.text.chars().map(|_| DOT).collect())
+        } else if self.ltr || self.breaks(self.text.len()) > 0 {
+            let start = if self.ltr { "\u{200E}" } else { "" };
+            Cow::Owned([start, &self.text.replace('\n', BREAK)].concat())
         } else {
             Cow::Borrowed(&self.text)
         }
+    }
+
+    /// The line breaks before byte `at`.
+    fn breaks(&self, at: usize) -> usize {
+        self.text[..at].matches('\n').count()
     }
 
     /// Byte `at` of the text, in the text as drawn.
     fn to_drawn(&self, plain: bool, at: usize) -> usize {
         if self.secret && !plain {
             self.text[..at].chars().count() * DOT.len_utf8()
+        } else if self.ltr || self.lines {
+            at + usize::from(self.ltr) * 3 + self.breaks(at) * (BREAK.len() - 1)
         } else {
             at
         }
@@ -201,6 +228,11 @@ impl Field {
             let n = at / DOT.len_utf8();
             let mut chars = self.text.char_indices();
             return chars.nth(n).map_or(self.text.len(), |(i, _)| i);
+        }
+        if self.ltr || self.lines {
+            let ends = self.text.char_indices().map(|c| c.0);
+            let mut ends = ends.chain([self.text.len()]);
+            return ends.find(|i| self.to_drawn(plain, *i) >= at).unwrap_or(0);
         }
         at
     }
@@ -246,6 +278,20 @@ impl Canvas {
     /// Draw `f` in `r` (its text's area: the frame round it is the
     /// caller's). `plain` shows a password's letters.
     pub fn field(&mut self, st: Style, r: Rect, f: &Field, plain: bool, ink: FieldInk) {
+        self.field_parts(st, r, f, plain, ink, &[]);
+    }
+
+    /// The same, with parts of the text (first byte, end, in order, none
+    /// over another) in colours of their own.
+    pub fn field_parts(
+        &mut self,
+        st: Style,
+        r: Rect,
+        f: &Field,
+        plain: bool,
+        ink: FieldInk,
+        parts: &[(usize, usize, u32)],
+    ) {
         let text = f.drawn(plain);
         let caret = text::caret_x(st, &text, f.to_drawn(plain, f.caret));
         // Two pixels for the caret after the last letter.
@@ -276,6 +322,16 @@ impl Canvas {
         // In the middle of the letters.
         let y = r.y + (r.h - text::line_height(st)) / 2 + i32::from(st == Style::Body);
         self.label(st, x, y, &text, ink.text);
+        for &(a, b, color) in parts {
+            let clip = self.clip;
+            for (sx, w) in text::spans(st, &text, f.to_drawn(plain, a), f.to_drawn(plain, b)) {
+                // Over the same letters: their edges stay as smooth as the
+                // two colours together make them.
+                self.clip = Rect::new(x + sx, r.y, w, r.h).intersect(&clip);
+                self.label(st, x, y, &text, color);
+            }
+            self.clip = clip;
+        }
         if let Some(c) = ink.caret {
             self.fill(Rect::new(x + caret, r.y, 2, r.h), c);
         }
@@ -360,6 +416,44 @@ mod tests {
         assert_eq!(f.text(), "سلام");
         f.delete(false);
         assert_eq!(f.text(), "لام");
+    }
+
+    #[test]
+    fn a_formula_goes_from_the_left() {
+        let mut f = Field::new("=IF(A1;\"سلام\";0)");
+        f.ltr = true;
+        f.set("\"سلام\"&A1");
+        f.home(false);
+        f.arrow(true, false, false);
+        assert_eq!(f.caret(), 1);
+        let r = Rect::new(0, 0, 300, 20);
+        for (at, _) in f.text().char_indices() {
+            f.clone().place(at, false);
+        }
+        assert_eq!(f.at(Style::Body, r, false, 0), 0);
+        assert_eq!(f.at(Style::Body, r, false, 299), f.text().len());
+    }
+
+    #[test]
+    fn a_line_break_is_shown_in_the_line() {
+        let r = Rect::new(0, 0, 300, 20);
+        for ltr in [false, true] {
+            let mut f = Field {
+                lines: true,
+                ltr,
+                ..Field::default()
+            };
+            f.insert("ab\r\ncd\te\n");
+            assert_eq!(f.text(), "ab\ncd e\n");
+            for at in 0..=f.text().len() {
+                f.place(at, false);
+                let x = crate::text::caret_x(Style::Body, &f.drawn(false), f.to_drawn(false, at));
+                assert_eq!(f.at(Style::Body, r, false, x), at);
+            }
+            f.place(3, false);
+            f.backspace(false);
+            assert_eq!(f.text(), "abcd e\n");
+        }
     }
 
     #[test]

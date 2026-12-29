@@ -139,6 +139,14 @@ pub enum Ask {
     Changed(bool),
     /// A new text begins, with no file yet.
     Fresh,
+    /// Let the person choose where a copy goes, of another kind perhaps
+    /// (its name ends as that kind does): what the program works on stays
+    /// the file it has. Answered as `Save` is, with the copy's name.
+    Export(Vec<u8>, String),
+    /// Keep this as the safety copy of what is not saved yet, in the place
+    /// of the last one; None: there is nothing to keep any more. For
+    /// installed apps. Handed back after a crash (`App::draft`).
+    Draft(Option<Vec<u8>>),
     /// Put this picture (a PNG file) on the clipboard; None, or more than
     /// `MOST_COPIED`: the desktop says that it is too large.
     Copy(Option<Vec<u8>>),
@@ -146,6 +154,9 @@ pub enum Ask {
 
 /// The largest picture that can be copied, as a PNG file.
 pub const MOST_COPIED: usize = 16 << 20;
+
+/// The most the desktop takes to save: a shared region holds no more.
+pub const MOST_SAVED: usize = 16 << 20;
 
 /// The most that is read from a file given to the program.
 const MOST_GIVEN: usize = 64 << 20;
@@ -210,6 +221,10 @@ pub struct Window {
     notices: Option<u32>,
     /// `sefar_document_v1`: the person's file (isolated programs only).
     files: Option<u32>,
+    /// Its version: 2 has copies beside the file and safety copies.
+    files_version: u32,
+    /// A safety copy left by a crash, until `App::draft` has it.
+    draft: Option<(String, Vec<u8>)>,
     given: VecDeque<Given>,
     w: i32,
     h: i32,
@@ -288,7 +303,9 @@ impl Window {
         let typed = bind(&mut c, "sefar_text_v1", 1).ok();
         let clipboard = bind(&mut c, "wl_data_device_manager", 1).ok();
         let notices = bind(&mut c, "sefar_notice_v1", 1).ok();
-        let files = bind(&mut c, "sefar_document_v1", 1).ok();
+        let files = bind(&mut c, "sefar_document_v1", 2).ok();
+        let files_version = globals.iter().find(|g| g.1 == "sefar_document_v1");
+        let files_version = files_version.map_or(0, |g| g.2.min(2));
         let surface = c.new_id();
         c.request(compositor, 0, &[U(surface)]);
         let xdg = c.new_id();
@@ -331,6 +348,8 @@ impl Window {
             copied: None,
             notices,
             files,
+            files_version,
+            draft: None,
             given: VecDeque::new(),
             w: w.max(1),
             h: h.max(1),
@@ -546,6 +565,11 @@ impl Window {
         self.given.pop_front()
     }
 
+    /// Work left unsaved by a crash (see `App::draft`), once.
+    pub fn draft(&mut self) -> Option<(String, Vec<u8>)> {
+        self.draft.take()
+    }
+
     /// Ask the desktop about the person's files.
     pub fn ask(&mut self, a: Ask) {
         let Some(id) = self.files else { return };
@@ -561,6 +585,20 @@ impl Window {
                     self.c.request(id, 3, &[U(data.len() as u32), S(&name)]);
                 }
             }
+            Ask::Export(data, name) if self.files_version >= 2 => {
+                if self.send_data(&data) {
+                    self.c.request(id, 9, &[U(data.len() as u32), S(&name)]);
+                }
+            }
+            Ask::Export(_, name) => self.given.push_back(Given::Saved(Saved::Failed, name)),
+            Ask::Draft(data) if self.files_version >= 2 => {
+                let data = data.unwrap_or_default();
+                // What cannot be kept is no reason to say that saving failed.
+                if data.len() <= MOST_SAVED && self.send_memory(&data) {
+                    self.c.request(id, 10, &[U(data.len() as u32)]);
+                }
+            }
+            Ask::Draft(_) => {}
             Ask::Show(i) => self.c.request(id, 4, &[U(i)]),
             Ask::Peek(i) => self.c.request(id, 5, &[U(i)]),
             Ask::Changed(on) => self.c.request(id, 6, &[U(on as u32)]),
@@ -575,8 +613,18 @@ impl Window {
         let _ = self.c.flush();
     }
 
-    /// Put `data` in memory that goes with the next request.
+    /// Put `data` in memory that goes with the next request; if it cannot
+    /// be, saving failed.
     fn send_data(&mut self, data: &[u8]) -> bool {
+        let sent = self.send_memory(data);
+        if !sent {
+            self.given
+                .push_back(Given::Saved(Saved::Failed, String::new()));
+        }
+        sent
+    }
+
+    fn send_memory(&mut self, data: &[u8]) -> bool {
         let made = os::memfd(data.len().max(1)).ok().and_then(|fd| {
             let map = os::mmap_fd(fd).ok().filter(|m| m.len() >= data.len());
             let Some(map) = map else {
@@ -587,11 +635,8 @@ impl Window {
             let _ = os::munmap(map);
             Some(fd)
         });
-        match made {
-            Some(fd) => self.c.pass_fd(fd),
-            None => self
-                .given
-                .push_back(Given::Saved(Saved::Failed, String::new())),
+        if let Some(fd) = made {
+            self.c.pass_fd(fd);
         }
         made.is_some()
     }
@@ -787,6 +832,12 @@ impl Window {
                 let (index, there) = (m.u(), m.u());
                 let data = self.read_given(there);
                 self.given.push_back(Given::Peek(index, data));
+            }
+            3 => {
+                let time = m.s();
+                if let Some(data) = self.read_given(1) {
+                    self.draft = Some((time, data));
+                }
             }
             _ => {}
         }

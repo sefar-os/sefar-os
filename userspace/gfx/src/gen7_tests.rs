@@ -14,7 +14,7 @@ use std::{
 /// The numbers here are addresses and nobody chooses them to do harm: a
 /// quick way to find their place is most of what these tests need.
 #[derive(Default)]
-struct Quick(u64);
+pub struct Quick(u64);
 impl Hasher for Quick {
     fn write(&mut self, bytes: &[u8]) {
         bytes.iter().for_each(|b| self.write_u64((*b).into()));
@@ -33,7 +33,45 @@ impl Hasher for Quick {
         self.0
     }
 }
-type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Quick>>;
+pub type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Quick>>;
+
+/// Words in the CPU's caches: by bank and page, whether they were written.
+#[derive(Default)]
+pub struct Lines(HashMap<(usize, usize), Box<Page>>);
+pub type Page = [Option<(u32, bool)>; 1024];
+impl Lines {
+    pub fn page(&mut self, bank: usize, word: usize) -> &mut Page {
+        let page = self.0.entry((bank, word / 1024));
+        page.or_insert_with(|| Box::new([None; 1024]))
+    }
+    fn get(&self, (bank, word): (usize, usize)) -> Option<(u32, bool)> {
+        self.0.get(&(bank, word / 1024))?[word % 1024]
+    }
+    pub fn insert(&mut self, (bank, word): (usize, usize), v: (u32, bool)) {
+        self.page(bank, word)[word % 1024] = Some(v);
+    }
+    /// What is there already stays.
+    pub fn or_insert(&mut self, (bank, word): (usize, usize), v: (u32, bool)) {
+        self.page(bank, word)[word % 1024].get_or_insert(v);
+    }
+    /// Some words after another leave the caches: those that were written.
+    pub fn remove(&mut self, bank: usize, words: core::ops::Range<usize>) -> Vec<(usize, u32)> {
+        let mut out = Vec::new();
+        let mut at = words.start;
+        while at < words.end {
+            let end = ((at / 1024 + 1) * 1024).min(words.end);
+            if let Some(page) = self.0.get_mut(&(bank, at / 1024)) {
+                for word in at..end {
+                    if let Some((v, true)) = page[word % 1024].take() {
+                        out.push((word, v));
+                    }
+                }
+            }
+            at = end;
+        }
+        out
+    }
+}
 
 const KEPT: (u64, u64) = (0xdb80_0000, 0xdfa0_0000);
 const OURS: u64 = 0x10_0000;
@@ -47,14 +85,14 @@ const OWNED: u64 = 0x3000_0000;
 const BANKS: [u64; 3] = [0x100_0000, 0x500_0000, 0x900_0000];
 
 #[derive(Default)]
-struct Card {
-    regs: HashMap<u32, u32>,
+pub struct Card {
+    pub regs: HashMap<u32, u32>,
     /// How fast the card was at each draw with triangles, in 50 MHz.
-    speeds: Vec<u32>,
+    pub speeds: Vec<u32>,
     /// Memory as the card sees it and as the CPU left it in its caches.
     memory: HashMap<u64, [u32; 1024]>,
     cached: HashMap<(usize, usize), u32>,
-    time: Cell<u64>,
+    pub time: Cell<u64>,
     /// Card address ranges the kernel gave.
     given: Vec<(u64, u64)>,
     stopped: usize,
@@ -75,10 +113,13 @@ struct Card {
     writes: usize,
     /// Words of the banks in the CPU's caches, and whether they were
     /// written there. Only what goes through `poke` and `peek`.
-    lines: std::cell::RefCell<HashMap<(usize, usize), (u32, bool)>>,
+    lines: std::cell::RefCell<Lines>,
+    /// The last answer of `lies_in`: for which memory, among how many
+    /// pieces, and its end.
+    end_of: Cell<(u64, usize, u64)>,
     /// The shared cache is one: the card sees the CPU's words through it.
     shares: bool,
-    wrong_pixel: Option<u32>,
+    pub wrong_pixel: Option<u32>,
     /// The same, for draws with a private table.
     wrong_inside: Option<u32>,
     stuck: Vec<u32>,
@@ -108,25 +149,27 @@ struct Card {
     skips: Option<(usize, usize)>,
     skipped: usize,
     /// Which of the two ways puts the near side at depth 0.
-    near_way: u32,
+    pub near_way: u32,
     /// Texels the sampler has kept, by card address, until it is told to
     /// forget them; a card that does not.
-    texels: HashMap<u32, u32>,
-    keeps_texels: bool,
+    pub texels: HashMap<u32, u32>,
+    pub keeps_texels: bool,
     /// A sampler that mixes nothing.
-    blunt: bool,
+    pub blunt: bool,
     /// Something else it does wrong.
-    fault: Option<Fault>,
+    pub fault: Option<Fault>,
     /// What the manual leaves open: bit 6 of what lies in tiles is changed
     /// by bit 9, and lines of stencils are told as they are, not twice.
-    turned: bool,
-    half: bool,
+    pub turned: bool,
+    pub half: bool,
+    /// And in which order the depths of four samples lie.
+    pub order: u8,
     /// What it says of where a pixel is, is off by up to this.
-    vague: f32,
+    pub vague: f32,
     /// How far off its functions are, in what the manual allows.
-    rough: f32,
+    pub rough: f32,
     /// Turned round places, in 1/256 of a texel.
-    fine: Option<f64>,
+    pub fine: Option<f64>,
     /// The render engine was woken since it may not sleep; one that never
     /// says it is awake.
     woken: bool,
@@ -151,9 +194,23 @@ struct Card {
     /// Every list with triangles, while somebody wants them.
     lists: Option<Vec<Vec<Vec<u32>>>>,
     /// Words fetched for vertices and where, if somebody wants to know.
-    fetched: Option<Vec<(u32, u32)>>,
+    pub fetched: Option<Vec<(u32, u32)>>,
     /// So much longer each of those takes.
     pace: u64,
+    /// Everything the driver told the card, in order, as one number.
+    sent: Cell<u64>,
+    /// Another model's tables, told as this card's, from `TABLES` on, and
+    /// its memory: then only what is drawn is this one's (gen9/program_tests.rs).
+    pub tables: HashMap<u32, u32>,
+    pub outer: Option<Outer>,
+    /// How far apart it tells the sides of its cubes.
+    pub sides: HashMap<u32, u32>,
+}
+
+pub const TABLES: u32 = 0x7000_0000;
+pub struct Outer {
+    pub read: Box<dyn FnMut(u32) -> u32>,
+    pub put: Box<dyn FnMut(u32, u32)>,
 }
 
 #[derive(Debug)]
@@ -224,6 +281,19 @@ fn follows_the_rules(list: &[Vec<u32>]) {
     assert!(before[last..].iter().any(|c| pipe(c) && c[1] & DEPTH != 0));
     // 1.10.4.1 and 1.10.4.2.
     let mut changed = false;
+    // 11.4.2: another number of samples only after a stall that wrote the
+    // depths out; and a list ends as it began, with one.
+    let samples = |c: &Vec<u32>| (op(c) == 0x790d).then(|| c[1]);
+    let mut now = 0;
+    for two in list.windows(2) {
+        if let Some(next) = samples(&two[1]) {
+            let out = pipe(&two[0]) && two[0][1] & STALL != 0 && two[0][1] & 1 != 0;
+            assert!(next == now || out, "the number of samples");
+            now = next;
+        }
+    }
+    let mask = list.iter().rfind(|c| op(c) == 0x7818).unwrap();
+    assert_eq!((now, mask[1]), (0, 1), "samples are left on");
     for c in list {
         changed = (changed || not_pipelined(c)) && op(c) != 0x7b00;
         if pipe(c) {
@@ -241,9 +311,28 @@ fn follows_the_rules(list: &[Vec<u32>]) {
     }
 }
 
-/// No test may leave a card that could have waited for ever.
+/// No test may leave a card that could have waited for ever. With a file's
+/// name in `SEFAR_SENT` what each card was sent goes there: a change that is
+/// not meant for this card must leave all these numbers as they were
+/// (scripts/gen7-sent.sh).
 impl Drop for Card {
     fn drop(&mut self) {
+        if let (Ok(file), 1..) = (std::env::var("SEFAR_SENT"), self.sent.get()) {
+            use std::io::Write;
+            thread_local!(static CARDS: Cell<u32> = const { Cell::new(0) });
+            let n = CARDS.get();
+            CARDS.set(n + 1);
+            let line = format!(
+                "{} {n} {:016x}\n",
+                std::thread::current().name().unwrap_or("?"),
+                self.sent.get()
+            );
+            let all = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(file);
+            all.unwrap().write_all(line.as_bytes()).unwrap();
+        }
         if !std::thread::panicking() {
             assert_eq!(self.sleeps.get(), 0, "the card may hang");
         }
@@ -252,7 +341,7 @@ impl Drop for Card {
 
 /// What a card may have wrong of the newer things.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Fault {
+pub enum Fault {
     /// Pixels that are left out come all the same.
     Stays,
     /// The sine of everything is 0.
@@ -327,6 +416,19 @@ enum Fault {
     Flat,
     /// Red and blue lie as always in a picture that says red first.
     BlueFirst,
+    /// With four samples a pixel: nothing ends; all of them are in the
+    /// middle; the colors of two are changed round; depths lie in no order
+    /// anybody knows; pixels that are left out come all the same; stencils
+    /// stay; lines are thin; points are one pixel; no depth is moved.
+    FourStuck,
+    FourMiddle,
+    FourColors,
+    FourDepths,
+    FourStay,
+    FourMarks,
+    FourThin,
+    FourSmall,
+    FourUnmoved,
 }
 
 /// A texture as its sampler and its surface say.
@@ -454,20 +556,31 @@ impl Card {
         shared.then_some((n, (p - BANKS[n]) as usize / 4 + i))
     }
     fn read(&mut self, at: u32) -> u32 {
+        if let Some(o) = &mut self.outer {
+            return match at {
+                TABLES.. => {
+                    *(self.tables.get(&at)).unwrap_or_else(|| panic!("{at:#x} was not told"))
+                }
+                _ => (o.read)(at),
+            };
+        }
         let Some((p, i)) = self.translate(at) else {
             return 0;
         };
         if let Some(l) = self.line(at, p, i)
-            && let Some(&(v, _)) = self.lines.borrow().get(&l)
+            && let Some((v, _)) = self.lines.borrow().get(l)
         {
             return v;
         }
         self.memory.get(&p).map_or(0, |m| m[i])
     }
     fn put(&mut self, at: u32, v: u32) {
+        if let Some(o) = &mut self.outer {
+            return (o.put)(at, v);
+        }
         if let Some((p, i)) = self.translate(at) {
             if let Some(l) = self.line(at, p, i) {
-                self.lines.borrow_mut().remove(&l);
+                self.lines.borrow_mut().remove(l.0, l.1..l.1 + 1);
             }
             self.memory.entry(p).or_insert([0; 1024])[i] = v;
         }
@@ -647,7 +760,7 @@ impl Card {
                 let v = self.memory.get(&p).map_or(0, |m| m[i]);
                 let word = (p - self.owned[n]) as usize / 4 + i;
                 let line = (apps::FIRST_BANK + n, word);
-                self.lines.borrow_mut().entry(line).or_insert((v, false));
+                self.lines.borrow_mut().or_insert(line, (v, false));
             }
         }
     }
@@ -655,7 +768,7 @@ impl Card {
     /// Triangles with a program for eight pixels, as `gen7_3d.rs` sends
     /// them: every table is read from memory, the program is carried out.
     /// Whether they end.
-    fn triangles(&mut self, set: &HashMap<u32, Vec<u32>>, prim: &[u32]) -> bool {
+    pub fn triangles(&mut self, set: &HashMap<u32, Vec<u32>>, prim: &[u32]) -> bool {
         let f = f32::from_bits;
         let state = set[&0x6101][3] & !1;
         let form = prim[1] & !(1 << 8);
@@ -687,8 +800,43 @@ impl Card {
             code.push(self.read(state + ps[1] + code.len() as u32 * 4));
         }
         let numbers_at = (ps[5] >> 16) as usize;
+        // One sample in the middle of each pixel, or four, and which of
+        // them may change (11.4.2, 3DSTATE_SAMPLE_MASK).
+        let how = &set[&0x790d];
+        let mask = set[&0x7818][1];
+        let several = how[1] != 0;
+        let spots: Vec<[f64; 2]> = match how[1] {
+            0 => {
+                assert_eq!((how[2], how[3], mask), (0, 0, 1));
+                vec![[0.5; 2]]
+            }
+            4 => {
+                assert!(how[3] == 0 && mask < 16, "{mask}");
+                let part = |n: u32| f64::from(how[2] >> (n * 4) & 15) / 16.0;
+                (0..4).map(|n| [part(n * 2 + 1), part(n * 2)]).collect()
+            }
+            other => panic!("samples {other:#x}"),
+        };
+        let spots = match self.fault {
+            Some(Fault::FourStuck) if several => return false,
+            Some(Fault::FourMiddle) => vec![[0.5; 2]; spots.len()],
+            _ => spots,
+        };
+        let only = |f: Fault| several && self.fault == Some(f);
+        let [stays_on, thin, small, still] = [
+            Fault::FourStay,
+            Fault::FourThin,
+            Fault::FourSmall,
+            Fault::FourUnmoved,
+        ]
+        .map(only);
+        let no_marks = only(Fault::FourMarks) || self.fault == Some(Fault::Marks);
+        // Covered by samples or by the middle, said twice, and a program
+        // once for each pixel.
+        let by_samples = if several { 3 } else { 0 };
         let wants = set[&0x7814][1];
-        assert_eq!(wants & !(1 << 20 | 1 << 25), 1 << 29 | 1 << 11);
+        assert_eq!(wants & !(1 << 20 | 1 << 25), 1 << 29 | 1 << 11 | by_samples);
+        assert_eq!(set[&0x7814][2], u32::from(several) << 31);
         let (deep, kills) = (wants >> 20 & 1 != 0, wants >> 25 & 1 != 0);
         assert_eq!(numbers_at, 4 + usize::from(deep));
 
@@ -731,7 +879,9 @@ impl Card {
             let [low, high] = [0, 4].map(|n| self.read(state + at + n));
             may = [low & 0xffff, low >> 16, high & 0xffff, high >> 16];
         }
-        assert_eq!(sf[2] & !(3 << 29 | 1 << 11), 0);
+        // Lines without a width do not go with samples (3DSTATE_SF).
+        let wide = u32::from(several) << 7 << 18;
+        assert_eq!(sf[2] & !(3 << 29 | 1 << 11), wide | by_samples << 8);
         let blend_at = state + (set[&0x7824][1] & !1);
         let [mix, rest] = [0, 4].map(|n| self.read(blend_at + n));
         assert_eq!(rest & !(15 << 24), 3);
@@ -756,7 +906,17 @@ impl Card {
             .collect();
 
         let surface = state + self.read(state + set[&0x782a][1]);
-        let rgba = match self.read(surface) {
+        // Four pictures, each right below the one before, in tiles, lines
+        // by fours (volume 4 part 1, "SURFACE_STATE").
+        let more = if several {
+            1 << 16 | 3 << 13 | 1 << 10
+        } else {
+            0
+        };
+        let kind = self.read(surface);
+        assert_eq!(kind & more, more);
+        assert_eq!(self.read(surface + 16), u32::from(several) << 4);
+        let rgba = match kind & !more {
             0x2300_0000 => false,
             0x231c_0000 => true,
             other => panic!("a picture like {other:#x}"),
@@ -767,8 +927,23 @@ impl Card {
             false => v,
         };
         let (base, size) = (self.read(surface + 4), self.read(surface + 8));
-        let (w, h) = ((size & 0x3fff) + 1, (size >> 16) + 1);
+        let told = ((size & 0x3fff) + 1, (size >> 16) + 1);
         let line = self.read(surface + 12) + 1;
+        let whole = set[&0x7900][2];
+        let (w, h) = ((whole & 0xffff) + 1, (whole >> 16) + 1);
+        if several {
+            assert!(told.0 == w.next_multiple_of(2) && (h..h + 32).contains(&told.1));
+            assert!(told.1 % 32 == 0 && line % 128 == 0 && base % PAGE == 0);
+        } else {
+            assert_eq!(told, (w, h));
+        }
+        // Where a sample's depth is in one picture of all of them.
+        let order = self.order;
+        let odd = self.fault == Some(Fault::FourDepths);
+        let place = move |x: u32, y: u32, n: u32| match several {
+            true => sefar_3d::tiles::sample_at(x, y, if odd { n ^ 3 } else { n }, order),
+            false => (x, y),
+        };
 
         // Depths, in tiles of 128 bytes by 32 lines of 16-byte columns.
         let depth = &set[&0x7805];
@@ -798,16 +973,21 @@ impl Card {
         if depths {
             assert_eq!(depth[1] >> 18 & 7, 1);
             assert_eq!(sf[1] >> 12 & 7, 1);
-            assert_eq!(depth[3], (h - 1) << 18 | (w - 1) << 4);
+            assert_eq!(depth[3], (told.1 - 1) << 18 | (told.0 - 1) << 4);
             assert_eq!(depth[2] % PAGE, 0);
         }
         let tiles = ((depth[1] & 0x3ffff) + 1) / 128;
         let turned = self.turned;
-        let z_at = |x: u32, y: u32| depth[2] + in_tiles(x, y, tiles, turned);
+        assert!(!depths || !several || tiles * 128 >= told.0 * 8);
+        let z_at = |x: u32, y: u32, n: u32| {
+            let (x, y) = place(x, y, n);
+            depth[2] + in_tiles(x, y, tiles, turned)
+        };
         // Lines are told twice as long as they are, on most cards.
         let long = (stencil[1] + 1) / if self.half { 1 } else { 2 };
         assert!(!marks || (stencil[1] + 1) % 128 == 0 && stencil[2] % PAGE == 0);
-        let s_at = |x: u32, y: u32| {
+        let s_at = |x: u32, y: u32, n: u32| {
+            let (x, y) = place(x, y, n);
             let tile = y / 64 * (long / 64) + x / 64;
             let (mut u, mut v, mut n) = (x % 64, y % 64, x % 64 / 8 * 8 + y % 64 / 8);
             (u, v) = (u % 8, v % 8);
@@ -825,9 +1005,21 @@ impl Card {
         if self.fault == Some(Fault::Range) {
             (range, m[2], m[5]) = ([0.0, 1.0], 1.0, 0.0);
         }
-        let moves = sf[1] >> 9 & 1 != 0 && self.fault != Some(Fault::Unmoved);
+        let moves = sf[1] >> 9 & 1 != 0 && self.fault != Some(Fault::Unmoved) && !still;
+        let turned_round = u32::from(self.fault == Some(Fault::FourColors));
+        let color_at = |x: u32, y: u32, n: u32| match several {
+            true => base + in_tiles(x, y + (n ^ turned_round) * told.1, line / 128, turned),
+            false => base + y * line + x * 4,
+        };
 
-        self.read_ahead(base, w * h);
+        self.read_ahead(
+            base,
+            if several {
+                line / 4 * told.1 * 4
+            } else {
+                w * h
+            },
+        );
         // One after the other what is drawn: numbers of its corners.
         let n = corners.len();
         let three = |n: usize| (n + 2..corners.len()).map(|n| n - 2);
@@ -926,18 +1118,33 @@ impl Card {
             }
             // Where in the piece a pixel is, its depth, and the depth that
             // is cut; none if it is not in it.
-            let seen = |x: u32, y: u32| -> (bool, [f64; 2], f64, f64) {
-                let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let seen = |px: f64, py: f64| -> (bool, [f64; 2], f64, f64) {
                 match p.len() {
                     1 => {
                         let wide = match self.fault {
                             Some(Fault::Small) => 1.0,
+                            _ if small => 1.0,
                             _ => f64::from(t[0][3].clamp(1.0, 255.0)),
                         };
                         let at = [p[0][0], p[0][1]].map(|v| v / p[0][3]);
                         let part = [px - at[0], py - at[1]].map(|v| v / wide + 0.5);
                         let inside = part.iter().all(|v| (0.0..1.0).contains(v));
                         (inside, part, p[0][2] / p[0][3], p[0][4] / p[0][3])
+                    }
+                    // A rectangle from end to end, as wide as a pixel (Kaby
+                    // Lake's volume 7, "MSAA Lines"; volume 2 part 1, 11.4.1,
+                    // says as much as that there are such).
+                    2 if several && !thin => {
+                        let [a, b] = [p[0], p[1]].map(|p| [p[0] / p[3], p[1] / p[3]]);
+                        let way = [b[0] - a[0], b[1] - a[1]];
+                        let long = way[0].hypot(way[1]);
+                        let at = [px - a[0], py - a[1]];
+                        let s = (at[0] * way[0] + at[1] * way[1]) / long / long;
+                        let off = (at[1] * way[0] - at[0] * way[1]) / long;
+                        let inside = (0.0..1.0).contains(&s) && (-0.5..0.5).contains(&off);
+                        let q = (1.0 - s) / p[0][3] + s / p[1][3];
+                        let mix = |n: usize| (1.0 - s) * p[0][n] / p[0][3] + s * p[1][n] / p[1][3];
+                        (inside, [s / p[1][3] / q, 0.0], mix(2), mix(4))
                     }
                     2 => {
                         let [a, b] = [p[0], p[1]].map(|p| [p[0] / p[3] - px, p[1] / p[3] - py]);
@@ -984,21 +1191,31 @@ impl Card {
             for y in (near_it[1]..near_it[3]).step_by(2) {
                 for x in (near_it[0]..near_it[2]).step_by(2) {
                     let four = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| {
-                        let (inside, part, z, cut) = seen(x, y);
+                        let (left, top) = (f64::from(x), f64::from(y));
+                        let (_, part, z, _) = seen(left + 0.5, top + 0.5);
                         // The sides of the view: that far from its middle.
-                        let past = |at: u32, half: f32, middle: f32| {
-                            (f64::from(at) + 0.5 - f64::from(middle)).abs() > f64::from(half)
+                        let past = |at: f64, half: f32, middle: f32| {
+                            (at - f64::from(middle)).abs() > f64::from(half)
                         };
-                        let out = !inside
-                            || cuts && !(near..=1.0).contains(&cut)
-                            || cuts && form != 1 && (past(x, m[0], m[3]) || past(y, m[1], m[4]))
-                            || !(may[0]..=may[2]).contains(&x)
-                            || !(may[1]..=may[3]).contains(&y)
-                            || x >= w
-                            || y >= h;
-                        (x, y, z as f32, part.map(|v| v as f32), !out)
+                        let (mut lit, mut deep) = (0u32, [0.0; 4]);
+                        for (n, spot) in spots.iter().enumerate() {
+                            let (px, py) = (left + spot[0], top + spot[1]);
+                            let (inside, _, z, cut) = seen(px, py);
+                            deep[n] = z as f32;
+                            let out = !inside
+                                || cuts && !(near..=1.0).contains(&cut)
+                                || cuts
+                                    && form != 1
+                                    && (past(px, m[0], m[3]) || past(py, m[1], m[4]))
+                                || !(may[0]..=may[2]).contains(&x)
+                                || !(may[1]..=may[3]).contains(&y)
+                                || x >= w
+                                || y >= h;
+                            lit |= u32::from(!out) << n;
+                        }
+                        (x, y, z as f32, part.map(|v| v as f32), lit & mask, deep)
                     });
-                    if four.iter().any(|p| p.4) {
+                    if four.iter().any(|p| p.4 != 0) {
                         squares.push(four);
                     }
                 }
@@ -1015,7 +1232,7 @@ impl Card {
                 r[1][2] = eight[0].1 << 16 | eight[0].0;
                 r[1][3] = eight.get(4).map_or(!0, |p| p.1 << 16 | p.0);
                 let lit = eight.iter().enumerate();
-                let lit = lit.fold(0u32, |all, (n, p)| all | u32::from(p.4) << n);
+                let lit = lit.fold(0u32, |all, (n, p)| all | u32::from(p.4 != 0) << n);
                 r[1][7] = lit << 16 | lit;
                 for (n, at) in eight.iter().enumerate() {
                     let off = |by: u32| {
@@ -1024,7 +1241,7 @@ impl Card {
                     };
                     r[2][n] = (at.3[0] + off(0)).to_bits();
                     r[3][n] = (at.3[1] + off(97)).to_bits();
-                    if !at.4 && self.fault == Some(Fault::Outside) {
+                    if at.4 == 0 && self.fault == Some(Fault::Outside) {
                         (r[2][n], r[3][n]) = (0x4120_0000, 0xc170_0000);
                     }
                     if deep {
@@ -1080,13 +1297,15 @@ impl Card {
                     return false;
                 };
                 assert!(kills || u32::from(stay) == lit);
-                if self.fault == Some(Fault::Stays) {
+                if self.fault == Some(Fault::Stays) || stays_on {
                     stay = lit as u8;
                 }
-                for (n, &(x, y, z, ..)) in eight.iter().enumerate() {
-                    if stay >> n & 1 == 0 {
-                        continue;
-                    }
+                let each = eight.iter().enumerate().filter(|(n, _)| stay >> n & 1 != 0);
+                let each = each.flat_map(|(n, p)| {
+                    let lit = (0..4).filter(|s| p.4 >> s & 1 != 0);
+                    lit.map(move |s| (n, s, p.0, p.1, p.5[s as usize]))
+                });
+                for (n, sample, x, y, z) in each {
                     let holds = |how: u32, a: f32, b: f32| match how & 7 {
                         0 => true,
                         1 => false,
@@ -1099,11 +1318,11 @@ impl Card {
                     };
                     let z = z.clamp(range[0], range[1]);
                     let close = !depths || test >> 31 == 0 || {
-                        let old = f(self.read(z_at(x, y)));
+                        let old = f(self.read(z_at(x, y, sample)));
                         holds(test >> 27, z, old)
                     };
                     let mut stays = true;
-                    if marks && self.fault != Some(Fault::Marks) {
+                    if marks && !no_marks {
                         // The two faces: what to do, and with which bits.
                         assert!(both >> 15 & 1 != 0 && both >> 18 & 1 != 0);
                         let (how, bits, value) = match front {
@@ -1111,7 +1330,7 @@ impl Card {
                             false => (both >> 3, masks, given[0] >> 16 & 255),
                         };
                         let (reads, writes) = (bits >> 8 & 255, bits & 255);
-                        let at = s_at(x, y);
+                        let at = s_at(x, y, sample);
                         let word = self.read(at & !3);
                         let old = word >> (at % 4 * 8) & 255;
                         stays = holds(how >> 9, (value & reads) as f32, (old & reads) as f32);
@@ -1141,7 +1360,7 @@ impl Card {
                         continue;
                     }
                     if depths && test >> 26 & depth[1] >> 28 & 1 != 0 {
-                        self.put(z_at(x, y), z.to_bits());
+                        self.put(z_at(x, y, sample), z.to_bits());
                     }
                     let mut new = [0, 1, 2, 3].map(|c| color[c][n].clamp(0.0, 1.0));
                     if many && self.fault == Some(Fault::Crowd) && (x + y) % 64 < 8
@@ -1149,7 +1368,7 @@ impl Card {
                     {
                         new[1] = 1.0 - new[1];
                     }
-                    let at = base + y * line + x * 4;
+                    let at = color_at(x, y, sample);
                     let there = match rest >> 24 != 0 || mix >> 31 != 0 {
                         true => swap(self.read(at)),
                         false => 0,
@@ -1169,8 +1388,9 @@ impl Card {
             }
         }
         if depths && self.fault == Some(Fault::Forgets) {
-            for n in 0..w * h {
-                self.put(z_at(n % w, n / w), 1f32.to_bits());
+            for n in 0..w * h * spots.len() as u32 {
+                let (n, sample) = (n / spots.len() as u32, n % spots.len() as u32);
+                self.put(z_at(n % w, n / w, sample), 1f32.to_bits());
             }
         }
         let wrong = self.view.map_or(self.wrong_pixel, |_| self.wrong_inside);
@@ -1401,8 +1621,9 @@ impl Card {
         let faces = if cube { 63 } else { 0 };
         // Depths: in tiles, across first.
         let deep = s[0] >> 18 & 0x1ff == 0xd8;
-        assert_eq!(s[0] >> 13 & 3, if deep { 3 } else { 0 });
-        assert!(!deep || (s[3] + 1) % 128 == 0 && s[1] % PAGE == 0 && levels == 1);
+        let tiled = s[0] >> 13 & 3 == 3;
+        assert!(tiled || s[0] >> 13 & 3 == 0 && !deep);
+        assert!(!tiled || (s[3] + 1) % 128 == 0 && s[1] % PAGE == 0 && levels == 1);
         let known = 0x1ff << 18 | 1 << 16 | 3 << 13;
         assert_eq!(s[0] & !known, s[0] >> 29 << 29 | tight << 10 | faces);
         assert!(each == 1 || levels == 1 && !cube, "levels every 4 lines");
@@ -1419,6 +1640,7 @@ impl Card {
             (_, Some(Fault::Closer)) => high(0) + high(1) + 11 * 4,
             _ => high(0) + high(1) + 12 * 4,
         };
+        let apart = self.sides.get(&n).copied().unwrap_or(apart);
         let t = Sampled {
             at: s[1],
             size: [w, h],
@@ -1434,7 +1656,7 @@ impl Card {
                 other => panic!("rounding {other:#x}"),
             },
             levels,
-            tiles: (deep && self.fault != Some(Fault::Flat)).then_some(self.turned),
+            tiles: (tiled && self.fault != Some(Fault::Flat)).then_some(self.turned),
             mip,
             cube: cube.then_some(apart),
         };
@@ -1682,21 +1904,25 @@ impl Card {
     /// The driver may touch a program's memory up to its end only.
     fn lies_in(&self, bank: usize, word: usize) {
         if bank >= apps::FIRST_BANK {
-            let base = self.base(bank);
-            let mut given = self.given.iter();
-            let all = given.find(|g| (g.0..g.1).contains(&base)).unwrap();
-            assert!(base + (word as u64 + 1) * 4 <= all.1, "past the end");
+            let (base, many) = (self.base(bank), self.given.len());
+            let mut known = self.end_of.get();
+            if (known.0, known.1) != (base, many) {
+                let mut given = self.given.iter();
+                let all = given.find(|g| (g.0..g.1).contains(&base)).unwrap();
+                known = (base, many, all.1);
+                self.end_of.set(known);
+            }
+            assert!(base + (word as u64 + 1) * 4 <= known.2, "past the end");
         }
     }
     /// The bank of a program is this memory from now on.
     fn open(&mut self, bank: usize, at: u64) {
-        let old: Vec<_> = self.lines.borrow().iter().map(|(&k, &v)| (k, v)).collect();
-        for ((b, word), (v, written)) in old {
-            if b == bank {
-                self.lines.borrow_mut().remove(&(b, word));
-                if written {
-                    *self.bank(b, word as u32) = v;
-                }
+        let lines = self.lines.get_mut();
+        let pages: Vec<usize> = (lines.0.keys().filter(|k| k.0 == bank).map(|k| k.1)).collect();
+        for page in pages {
+            let words = page * 1024..(page + 1) * 1024;
+            for (word, v) in self.lines.get_mut().remove(bank, words) {
+                *self.bank(bank, word as u32) = v;
             }
         }
         self.owned[bank - apps::FIRST_BANK] = at;
@@ -1830,6 +2056,13 @@ fn mixed(how: u32, new: [f32; 4], there: u32, given: [f32; 4]) -> [f32; 4] {
 }
 
 impl Card {
+    fn was_sent(&self, words: [u32; 3]) {
+        let all = words.iter().fold(self.sent.get(), |all, &w| {
+            (all.rotate_left(7) ^ u64::from(w)).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ all >> 41
+        });
+        self.sent.set(all | 1 << 63);
+    }
+
     /// Registers of `SETTINGS` that do not say what was written.
     fn silent(&self, r: u32) -> bool {
         self.stuck.contains(&r) || matches!(r, 0x209c | 0x20c0)
@@ -1859,6 +2092,7 @@ impl Io for Card {
     }
     fn write(&mut self, r: u32, v: u32) {
         self.writes += 1;
+        self.was_sent([u32::MAX, r, v]);
         if self.stuck.contains(&r) {
             return;
         }
@@ -2006,6 +2240,7 @@ impl Io for Card {
     fn publish(&mut self, page: usize, words: usize) {
         for w in 0..words {
             if let Some(v) = self.cached.remove(&(page, w)) {
+                self.was_sent([page as u32, w as u32, v]);
                 let m = self.memory.entry(place(page));
                 m.or_insert([0; 1024])[w] = v;
             }
@@ -2013,6 +2248,7 @@ impl Io for Card {
     }
     fn flush(&mut self, bank: usize, pitch: u32, r: Rect) {
         self.flushed.push((bank, r));
+        self.was_sent([bank as u32, corner(r.x, r.y), corner(r.w, r.h)]);
         if bank >= apps::FIRST_BANK {
             self.skipped += 1;
             if self.skips.is_some_and(|(first, every)| {
@@ -2021,16 +2257,14 @@ impl Io for Card {
                 return;
             }
         }
-        if self.lines.borrow().is_empty() {
+        if self.lines.get_mut().0.is_empty() {
             return;
         }
         for y in r.y..r.y + r.h {
-            for x in r.x..r.x + r.w {
-                let word = y * pitch / 4 + x;
-                let line = self.lines.borrow_mut().remove(&(bank, word as usize));
-                if let Some((v, true)) = line {
-                    *self.bank(bank, word) = v;
-                }
+            let from = (y * pitch / 4 + r.x) as usize;
+            let words = from..from + r.w as usize;
+            for (word, v) in self.lines.get_mut().remove(bank, words) {
+                *self.bank(bank, word as u32) = v;
             }
         }
     }
@@ -2040,17 +2274,17 @@ impl Io for Card {
     }
     fn poke(&mut self, bank: usize, word: usize, v: u32) {
         self.lies_in(bank, word);
-        self.lines.borrow_mut().insert((bank, word), (v, true));
+        self.lines.get_mut().insert((bank, word), (v, true));
     }
     fn peek(&self, bank: usize, word: usize) -> u32 {
         self.lies_in(bank, word);
-        let page = self.base(bank) + word as u64 / 1024 * 4096;
-        let there = self.memory.get(&page).map_or(0, |m| m[word % 1024]);
-        self.lines
-            .borrow_mut()
-            .entry((bank, word))
-            .or_insert((there, false))
-            .0
+        let mut lines = self.lines.borrow_mut();
+        let line = &mut lines.page(bank, word)[word % 1024];
+        let there = || {
+            let page = self.base(bank) + word as u64 / 1024 * 4096;
+            self.memory.get(&page).map_or(0, |m| m[word % 1024])
+        };
+        line.get_or_insert_with(|| (there(), false)).0
     }
 }
 
@@ -2075,6 +2309,29 @@ fn start(c: &mut Card) -> Engine {
     let e = Engine::start(c, OURS).unwrap();
     assert_eq!(e.draws, Ok(()));
     e
+}
+fn card() -> Card {
+    Card::new(800, 600, 3200)
+}
+fn nothing_private(c: &Card) {
+    for base in [0x229c, 0x1_229c, 0x2_229c] {
+        assert_eq!(c.regs[&base], 0);
+    }
+}
+/// So many times 50 MHz, as they are asked for and as the card says them.
+fn speed(n: u32) -> u32 {
+    n << 25
+}
+fn runs(n: u32) -> u32 {
+    n << 8
+}
+/// From 350 to 1100 MHz.
+const LIMITS: u32 = 0x1607_0000;
+/// For pixels, for corners, and the places for those.
+fn threads_of(list: &[Vec<u32>]) -> [u32; 3] {
+    let of = |op: u32, n: usize| list.iter().rfind(|w| w[0] >> 16 == op).unwrap()[n];
+    let [pixels, corners] = [of(0x7820, 4) >> 24, of(0x7810, 5) >> 25];
+    [pixels + 1, corners + 1, of(0x7830, 1) & 0xffff]
 }
 fn all(s: Surface) -> Rect {
     Rect {
@@ -2406,90 +2663,7 @@ fn the_pointer_follows_and_leaves() {
     assert_eq!(c.reg(POINTER_CTL), 0x27);
 }
 
-fn try_3d(c: &mut Card, e: &mut Engine) -> (Done<bool>, Vec<String>) {
-    c.given
-        .push((PICTURES, PICTURES + three::PAGES as u64 * 4096));
-    let mut said = Vec::new();
-    let done = e.try_3d(c, PICTURES, &mut |line| said.push(line.to_string()));
-    c.given.pop();
-    println!("{}", said.join("\n"));
-    (done, said)
-}
-
-#[test]
-fn every_3d_picture_is_the_references() {
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start(&mut c);
-    let (done, said) = try_3d(&mut c, &mut e);
-    assert_eq!((done, said.len()), (Ok(true), 59));
-    assert!(e.looks);
-    assert_eq!((e.draws, c.stopped), (Ok(()), 0));
-    // Its pages may go: nothing of ours leads there any more.
-    let card = Card::new(800, 600, 3200);
-    c.give(&mut e, 800, 600);
-    let screen = Surface::new(0, 800, 600, 3200).unwrap();
-    e.blend(&mut c, screen, all(screen), 0x8000_0000).unwrap();
-    assert_eq!(c.stopped, card.stopped);
-}
-
-/// All a vertex program may use.
-const CORNERS: eu::Uses = eu::Uses {
-    ways: true,
-    whole: true,
-    functions: true,
-    uniforms: true,
-    kills: false,
-    place: false,
-    neighbours: false,
-};
-const ALL_MORE: three::More = three::More {
-    mixes: true,
-    parts: true,
-    levels: true,
-    cubes: true,
-    cube_levels: true,
-};
-
-/// No picture may hang on the last bits of where a pixel is, nor on what
-/// the manual lets the card's functions be off by (`rough` times).
-fn a_little_vague(vague: f32, rough: f32) {
-    let mut c = Card::new(800, 600, 3200);
-    (c.vague, c.rough) = (vague, rough);
-    let mut e = start_for_programs(&mut c);
-    assert!(
-        e.three && e.looks && e.uses.not() == eu::Uses::default(),
-        "{vague}"
-    );
-    assert_eq!(e.more, ALL_MORE, "{vague}");
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true));
-    assert!(e.takes_programs() && e.apps.uses == e.uses, "{vague}");
-    assert_eq!(e.apps.more, ALL_MORE, "{vague}");
-    assert!(
-        e.vertices == Some(CORNERS) && e.apps.vertices == e.vertices,
-        "{vague}"
-    );
-}
-#[test]
-fn a_card_that_is_a_little_vague_is_right() {
-    a_little_vague(3e-7, 0.5);
-}
-#[test]
-fn as_vague_as_the_manual_allows_is_right() {
-    a_little_vague(1e-6, 1.0);
-}
-#[test]
-fn twice_as_vague_is_right() {
-    a_little_vague(4e-6, 2.0);
-}
-
-#[test]
-fn the_card_says_where_the_near_side_is() {
-    let mut c = Card::new(800, 600, 3200);
-    c.near_way = 0;
-    let mut e = start(&mut c);
-    let (done, said) = try_3d(&mut c, &mut e);
-    assert_eq!((done, said.len()), (Ok(true), 60));
-}
+include!("gen7_program_tests.rs");
 
 #[test]
 fn a_3d_test_that_fails_leaves_the_desktop_its_engines() {
@@ -2887,498 +3061,6 @@ fn a_driver_that_died_in_a_private_job_costs_nothing() {
     let mut e = start(&mut c);
     goes_on(&mut c, &mut e);
 }
-
-/// All a real start does. The desktop has its banks.
-fn start_for_programs(c: &mut Card) -> Engine {
-    let mut e = start(c);
-    assert_eq!(try_3d(c, &mut e).0, Ok(true));
-    assert_eq!(try_private(c, &mut e).0, Ok(true));
-    c.give(&mut e, 800, 600);
-    give_for_programs(c);
-    e
-}
-fn give_for_programs(c: &mut Card) {
-    for (at, pages) in [
-        (SPACES_AT, apps::SPACES_PAGES),
-        (WORK_AT, apps::WORK_PAGES),
-        (DEPTHS_AT, apps::MOST_DEPTHS),
-    ] {
-        c.given.push((at, at + pages as u64 * 4096));
-    }
-}
-fn owned(which: usize) -> u64 {
-    OWNED + which as u64 * 0x100_0000
-}
-fn try_apps(c: &mut Card, e: &mut Engine) -> (Done<bool>, Vec<String>) {
-    let kept = c.given.len();
-    let shared = [0, 1, 2].map(owned);
-    c.given
-        .extend([0, 1, 2].map(|n| (shared[n], shared[n] + apps::TEST_BYTES[n])));
-    let mut said = Vec::new();
-    let done = e.try_apps(
-        c,
-        [SPACES_AT, WORK_AT],
-        shared,
-        |c, bank, which| c.open(bank, owned(which)),
-        &mut |line| said.push(line.to_string()),
-    );
-    println!("{}", said.join("\n"));
-    c.given.truncate(kept);
-    (done, said)
-}
-fn desktop_goes_on(c: &mut Card, e: &mut Engine) {
-    let stopped = c.stopped;
-    for base in [0x229c, 0x1_229c, 0x2_229c] {
-        assert_eq!(c.regs[&base], 0);
-    }
-    let screen = Surface::new(0, 800, 600, 3200).unwrap();
-    *c.bank(0, 5) = 0x1234_5678;
-    e.present(c, screen, all(screen)).unwrap();
-    assert_eq!(c.screen(3200, 5, 0), 0x1234_5678);
-    e.blend(c, screen, all(screen), 0x8000_0000).unwrap();
-    assert_eq!(c.stopped, stopped);
-}
-
-#[test]
-fn programs_draw_into_their_own_memory() {
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start_for_programs(&mut c);
-    assert!(!e.takes_programs());
-    let (done, said) = try_apps(&mut c, &mut e);
-    assert_eq!((done, said.len(), c.stopped), (Ok(true), 40, 0));
-    // This one names no speeds: none is asked for.
-    assert!(!c.regs.contains_key(&0xa008));
-    assert!(e.takes_programs() && e.works());
-    desktop_goes_on(&mut c, &mut e);
-
-    // As many as there may be, and the desktop between their draws.
-    let bytes = 1 << 20;
-    for n in 0..apps::MOST {
-        c.given.push((owned(n), owned(n) + bytes));
-        let bank = e.admit(&mut c, 100 + n as u64, owned(n), bytes).unwrap();
-        c.open(bank, owned(n));
-    }
-    assert!(e.admit(&mut c, 9, owned(5), bytes).is_err());
-    for n in 0..apps::MOST {
-        let who = 100 + n as u64;
-        let bank = e.bank_of(who).unwrap();
-        let (own, words) = order((120 + n as u32, 90));
-        own.iter()
-            .enumerate()
-            .for_each(|(i, &v)| c.poke(bank, i, v));
-        assert_eq!(e.draw_order(&mut c, who, &own[..words]), Ok(()));
-        desktop_goes_on(&mut c, &mut e);
-    }
-    // One goes: its memory cannot be reached, its place is free.
-    e.dismiss(&mut c, 101);
-    c.given.retain(|g| g.0 != owned(1));
-    let (_, words) = order((120, 90));
-    assert!(e.draw_order(&mut c, 101, &vec![0; words]).is_err());
-    c.given.push((owned(5), owned(5) + bytes));
-    let bank = e.admit(&mut c, 9, owned(5), bytes).unwrap();
-    c.open(bank, owned(5));
-    let (own, words) = order((120, 90));
-    own.iter()
-        .enumerate()
-        .for_each(|(i, &v)| c.poke(bank, i, v));
-    assert_eq!(e.draw_order(&mut c, 9, &own[..words]), Ok(()));
-    assert_eq!(c.stopped, 0);
-}
-
-/// The cube as an order: the program's memory, and how many words count.
-fn order(size: (u32, u32)) -> (Vec<u32>, usize) {
-    order_with(size, apps::Side::Plain)
-}
-fn order_with(size: (u32, u32), side: apps::Side) -> (Vec<u32>, usize) {
-    any_order(size, side, false)
-}
-fn any_order(size: (u32, u32), side: apps::Side, raw: bool) -> (Vec<u32>, usize) {
-    let (own, words) = orders(size, side, raw, false);
-    (own, *words.last().unwrap())
-}
-/// The memory as the last order left it, and how many words each had.
-fn orders(size: (u32, u32), side: apps::Side, raw: bool, together: bool) -> (Vec<u32>, Vec<usize>) {
-    let mut own = vec![0; 1 << 18];
-    let mut words = Vec::new();
-    let mut far = sefar_3d::Far::new(&mut own, |_, n| {
-        words.push(n);
-        Ok(())
-    })
-    .forget_depths();
-    if !raw {
-        far = far.finished_corners();
-    }
-    if together {
-        far = far.together();
-    }
-    apps::cube(&mut far, size, side).unwrap();
-    drop(far);
-    (own, words)
-}
-
-#[test]
-fn a_card_that_draws_wrong_for_programs_is_found_out() {
-    let wrong: [(&str, fn(&mut Card)); 5] = [
-        ("the picture never leaves the CPU's caches", |c| {
-            c.skips = Some((1, 3))
-        }),
-        ("the CPU sees the old picture", |c| c.skips = Some((2, 3))),
-        ("old addresses stay in the card", |c| c.remembers = true),
-        ("one pixel is wrong", |c| {
-            c.wrong_inside = Some(apps_picture())
-        }),
-        ("no job of a program ends", |c| c.patience = Some(0)),
-    ];
-    for (what, make) in wrong {
-        let mut c = Card::new(800, 600, 3200);
-        let mut e = start_for_programs(&mut c);
-        make(&mut c);
-        let done = try_apps(&mut c, &mut e).0;
-        assert_ne!(done, Ok(true), "{what}");
-        assert!(!e.takes_programs(), "{what}");
-        assert!(e.works(), "{what}");
-        desktop_goes_on(&mut c, &mut e);
-    }
-}
-/// What it does without textures it goes on doing.
-#[test]
-fn a_card_with_wrong_textures_draws_without_them() {
-    let wrong: [(&str, bool, fn(&mut Card)); 4] = [
-        ("old texels stay in the card", true, |c| {
-            c.keeps_texels = true
-        }),
-        ("nothing is mixed", false, |c| c.blunt = true),
-        ("the CPU's words never leave its caches", true, |c| {
-            // After four cubes and the largest; then with each picture
-            // the other program's memory, the picture, its texture and the
-            // picture again.
-            c.skips = Some((4 * 3 + 2 + 2, 4))
-        }),
-        ("places are only known to a quarter", false, |c| {
-            c.fine = Some(4.0)
-        }),
-    ];
-    for (what, later, make) in wrong {
-        let mut c = Card::new(800, 600, 3200);
-        let mut e = start(&mut c);
-        if !later {
-            make(&mut c);
-        }
-        assert_eq!(try_3d(&mut c, &mut e).0, Ok(true));
-        // Seen by the first tests, or only between programs.
-        assert_eq!(e.looks, later || c.keeps_texels, "{what}");
-        assert_eq!(try_private(&mut c, &mut e).0, Ok(true));
-        c.give(&mut e, 800, 600);
-        give_for_programs(&mut c);
-        if later {
-            make(&mut c);
-        }
-        assert_eq!(try_apps(&mut c, &mut e).0, Ok(true), "{what}");
-        c.skips = None;
-        assert!(e.takes_programs(), "{what}");
-        let bytes = 1 << 20;
-        c.given.push((owned(0), owned(0) + bytes));
-        let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-        c.open(bank, owned(0));
-        for (side, good) in [(apps::Side::Plain, true), (apps::Side::Picture, false)] {
-            let (own, words) = order_with((120, 90), side);
-            own.iter()
-                .enumerate()
-                .for_each(|(i, &v)| c.poke(bank, i, v));
-            let done = e.draw_order(&mut c, 7, &own[..words]);
-            let want = if good {
-                Ok(())
-            } else {
-                Err(apps::No::This("textures"))
-            };
-            assert_eq!(done, want, "{what}");
-        }
-        desktop_goes_on(&mut c, &mut e);
-    }
-}
-
-/// How finely a real card mixes is not in the manual: with 6 bits and with
-/// 8 or more the tests must be right, and the log says which it was.
-#[test]
-fn the_log_tells_how_finely_a_card_mixes() {
-    let mut said = Vec::new();
-    for fine in [64.0, 256.0, 65536.0] {
-        let mut c = Card::new(800, 600, 3200);
-        c.fine = Some(fine);
-        let mut e = start(&mut c);
-        let (done, all) = try_3d(&mut c, &mut e);
-        assert!(done == Ok(true) && e.looks, "{fine}");
-        assert_eq!(e.more, ALL_MORE, "{fine}");
-        said.extend(all.into_iter().filter(|l| l.contains("measured: mixing")));
-    }
-    said.dedup();
-    assert_eq!(said.len(), 3);
-}
-
-/// A pixel in the middle of the first test picture, for the card.
-fn apps_picture() -> u32 {
-    let (own, _) = order((417, 311));
-    OWN + 5 * (4 << 20) + own[11] * 4096 + (150 * 417 + 200) * 4
-}
-
-#[test]
-fn a_program_that_hangs_loses_the_card_and_the_desktop_does_not() {
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true));
-    c.given.push((owned(0), owned(0) + (1 << 20)));
-    let (own, words) = order((120, 90));
-    for n in 1..=3 {
-        let bank = e.admit(&mut c, n, owned(0), 1 << 20).unwrap();
-        c.open(bank, owned(0));
-        assert!(e.takes_programs());
-        c.patience = Some(0);
-        c.dropped = 0;
-        let done = e.draw_order(&mut c, n, &own[..words]);
-        assert_eq!(c.dropped, 0);
-        assert!(matches!(done, Err(apps::No::Never(_))), "{done:?}");
-        let told = c.told.take();
-        assert!(
-            told.iter()
-                .any(|t| t.line.contains("a program's: 120 x 90"))
-        );
-        c.patience = None;
-        e.dismiss(&mut c, n);
-        desktop_goes_on(&mut c, &mut e);
-        assert!(e.works() && e.draws.is_ok());
-    }
-    assert!(!e.takes_programs());
-}
-
-/// The same with a program that loops for ever, as anybody may send it.
-#[test]
-fn a_loop_without_an_end_costs_its_own_program_the_card() {
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true));
-    let bytes = 1 << 20;
-    (0..2).for_each(|n| c.given.push((owned(n), owned(n) + bytes)));
-    let (bad, bad_words) = apps::endless(false).unwrap();
-    let (good, good_words) = order_with((120, 90), apps::Side::Dream(2.0));
-    let bank = e.admit(&mut c, 50, owned(1), bytes).unwrap();
-    c.open(bank, owned(1));
-    good.iter()
-        .enumerate()
-        .for_each(|(i, &v)| c.poke(bank, i, v));
-    // Far more often than draws may get stuck one after the other.
-    for who in 0..8 {
-        let mine = e.admit(&mut c, who, owned(0), bytes).unwrap();
-        c.open(mine, owned(0));
-        let done = e.draw_order(&mut c, who, &bad[..bad_words]);
-        assert!(matches!(done, Err(apps::No::Never(_))), "{done:?}");
-        e.dismiss(&mut c, who);
-        desktop_goes_on(&mut c, &mut e);
-        assert_eq!(e.draw_order(&mut c, 50, &good[..good_words]), Ok(()));
-        assert!(e.takes_programs() && e.works());
-    }
-}
-
-/// Whatever else is wrong, what came out right goes on, and no program
-/// that needs the rest reaches the card.
-fn one_thing_wrong(fault: Fault, take: impl Fn(&mut eu::Uses)) {
-    let mut right = eu::Uses::default().not();
-    take(&mut right);
-    let mut c = Card::new(800, 600, 3200);
-    c.fault = Some(fault);
-    let mut e = start(&mut c);
-    assert_eq!(try_3d(&mut c, &mut e).0, Ok(true), "{fault:?}");
-    assert!(e.three && e.looks && e.works() && e.draws.is_ok());
-    assert_eq!(e.uses, right, "{fault:?}");
-    assert_eq!(e.restarts, 0);
-    assert_eq!(try_private(&mut c, &mut e).0, Ok(true));
-    c.give(&mut e, 800, 600);
-    give_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true), "{fault:?}");
-    assert!(e.takes_programs() && e.apps.uses.beyond(e.uses).is_none());
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    for (side, good) in [
-        (apps::Side::Plain, true),
-        (apps::Side::Picture, true),
-        (
-            apps::Side::Dream(1.0),
-            matches!(
-                fault,
-                Fault::Deep | Fault::Side | Fault::Outside | Fault::Alone
-            ),
-        ),
-    ] {
-        let (own, words) = order_with((120, 90), side);
-        own.iter()
-            .enumerate()
-            .for_each(|(i, &v)| c.poke(bank, i, v));
-        let done = e.draw_order(&mut c, 7, &own[..words]);
-        assert_eq!(done.is_ok(), good, "{fault:?} {side:?} {done:?}");
-        assert!(good || matches!(done, Err(apps::No::This(_))));
-    }
-    desktop_goes_on(&mut c, &mut e);
-}
-#[test]
-fn whole_numbers_that_are_wrong_are_not_used() {
-    one_thing_wrong(Fault::Whole, |u| u.whole = false);
-}
-#[test]
-fn functions_that_are_wrong_are_not_used() {
-    one_thing_wrong(Fault::Functions, |u| u.functions = false);
-}
-#[test]
-fn pixels_that_stay_are_not_left_out() {
-    one_thing_wrong(Fault::Stays, |u| u.kills = false);
-}
-/// What comes after the one that stops the engine is tried all the same.
-#[test]
-fn a_header_that_stops_the_engine_costs_only_the_holes() {
-    one_thing_wrong(Fault::Header, |u| u.kills = false);
-    let mut c = Card::new(800, 600, 3200);
-    c.fault = Some(Fault::Header);
-    let mut e = start(&mut c);
-    let said = try_3d(&mut c, &mut e).1;
-    let about = |s: &str| said.iter().filter(|l| l.contains(s)).count();
-    assert_eq!(about("a message with a header: FAILED"), 1);
-    assert_eq!(about("not tried, it has pixels that are left out"), 4);
-    assert_eq!(about("where a pixel is: right"), 1);
-    assert_eq!(c.restarts, vec![DRAW.domain]);
-}
-#[test]
-fn a_wrong_depth_is_not_told() {
-    one_thing_wrong(Fault::Deep, |u| u.place = false);
-}
-#[test]
-fn a_wrong_side_is_not_told() {
-    one_thing_wrong(Fault::Side, |u| u.place = false);
-}
-#[test]
-fn uniform_numbers_past_the_end_must_be_zero() {
-    one_thing_wrong(Fault::PastTheEnd, |u| u.uniforms = false);
-}
-#[test]
-fn loops_that_do_not_end_are_not_run() {
-    one_thing_wrong(Fault::Loops, |u| {
-        // These three do without.
-        *u = eu::Uses {
-            whole: true,
-            place: true,
-            neighbours: true,
-            ..eu::Uses::default()
-        }
-    });
-}
-
-#[test]
-fn pixels_outside_that_know_nothing_are_not_asked() {
-    one_thing_wrong(Fault::Outside, |u| u.neighbours = false);
-    one_thing_wrong(Fault::Alone, |u| u.neighbours = false);
-}
-
-/// The same for what else a draw may have: what is wrong is never asked of
-/// the card, and all the rest still is.
-fn one_more_wrong(fault: Fault, want: three::More) {
-    let mut c = Card::new(800, 600, 3200);
-    c.fault = Some(fault);
-    let mut e = start(&mut c);
-    let (done, said) = try_3d(&mut c, &mut e);
-    assert_eq!((done, e.restarts), (Ok(true), 0), "{fault:?}");
-    assert!(e.looks && e.uses.not() == eu::Uses::default(), "{fault:?}");
-    assert_eq!(e.more, want, "{fault:?}");
-    let closer = said.iter().any(|l| l.contains("four lines closer"));
-    assert_eq!(closer, fault == Fault::Closer);
-    assert_eq!(try_private(&mut c, &mut e).0, Ok(true));
-    c.give(&mut e, 800, 600);
-    give_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true), "{fault:?}");
-    assert_eq!(e.apps.more, want, "{fault:?}");
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    // The last draw of a room with one thing in it.
-    let bare = three::room::Parts {
-        floor: false,
-        sky: false,
-        levels: false,
-        glass: false,
-        corner: false,
-    };
-    use three::room::Parts;
-    for (parts, good) in [
-        (
-            Parts {
-                glass: true,
-                ..bare
-            },
-            want.mixes,
-        ),
-        (
-            Parts {
-                floor: true,
-                ..bare
-            },
-            want.levels,
-        ),
-        (Parts { sky: true, ..bare }, want.cubes),
-        (
-            Parts {
-                sky: true,
-                levels: true,
-                ..bare
-            },
-            want.cube_levels,
-        ),
-        (
-            Parts {
-                sky: true,
-                corner: true,
-                ..bare
-            },
-            want.cubes && want.parts,
-        ),
-    ] {
-        let (own, words) = order_with((132, 126), apps::Side::Room(parts, 1.0));
-        own.iter()
-            .enumerate()
-            .for_each(|(i, &v)| c.poke(bank, i, v));
-        let done = e.draw_order(&mut c, 7, &own[..words]);
-        assert_eq!(done.is_ok(), good, "{fault:?} {parts:?} {done:?}");
-        assert!(good || matches!(done, Err(apps::No::This(_))));
-    }
-    desktop_goes_on(&mut c, &mut e);
-}
-#[test]
-fn colors_that_do_not_mix_are_left_to_the_cpu() {
-    one_more_wrong(
-        Fault::Over,
-        three::More {
-            mixes: false,
-            ..ALL_MORE
-        },
-    );
-}
-#[test]
-fn a_part_that_is_not_kept_to_is_left_to_the_cpu() {
-    one_more_wrong(
-        Fault::Uncut,
-        three::More {
-            parts: false,
-            ..ALL_MORE
-        },
-    );
-}
-#[test]
-fn wrong_levels_are_left_to_the_cpu() {
-    let want = three::More {
-        levels: false,
-        cube_levels: false,
-        ..ALL_MORE
-    };
-    one_more_wrong(Fault::Level, want);
-}
 #[test]
 fn sides_that_are_elsewhere_are_left_to_the_cpu() {
     one_more_wrong(
@@ -3388,132 +3070,6 @@ fn sides_that_are_elsewhere_are_left_to_the_cpu() {
             ..ALL_MORE
         },
     );
-}
-#[test]
-fn sides_that_are_others_are_left_to_the_cpu() {
-    let want = three::More {
-        cubes: false,
-        cube_levels: false,
-        ..ALL_MORE
-    };
-    one_more_wrong(Fault::Swapped, want);
-}
-
-#[test]
-fn broken_orders_reach_nothing_of_anybody_else() {
-    broken_orders(apps::Side::Plain, 12);
-}
-#[test]
-fn broken_orders_with_textures_neither() {
-    broken_orders(apps::Side::Picture, 16);
-}
-#[test]
-fn broken_orders_with_loops_neither() {
-    broken_orders(apps::Side::Dream(1.0), 15);
-}
-/// Twelve words, the part, then the texture and the uniform numbers.
-#[test]
-fn broken_orders_with_cubes_neither() {
-    let parts = three::room::Parts {
-        floor: false,
-        glass: false,
-        ..three::room::ALL
-    };
-    broken_orders(apps::Side::Room(parts, 1.0), 26);
-}
-#[test]
-fn broken_orders_with_levels_neither() {
-    let parts = three::room::Parts {
-        sky: false,
-        glass: false,
-        ..three::room::ALL
-    };
-    broken_orders(apps::Side::Room(parts, 1.0), 26);
-}
-#[test]
-fn broken_orders_with_corners_to_work_out_neither() {
-    broken_orders_of(apps::Side::Plain, 60, true);
-}
-#[test]
-fn broken_orders_with_more_of_those_neither() {
-    let parts = three::room::Parts {
-        glass: false,
-        sky: false,
-        ..three::room::ALL
-    };
-    broken_orders_of(apps::Side::Room(parts, 1.0), 72, true);
-}
-fn broken_orders(side: apps::Side, head: usize) {
-    broken_orders_of(side, head, false);
-}
-fn broken_orders_of(side: apps::Side, head: usize, raw: bool) {
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true));
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    let size = match side {
-        // Smaller ones have no corner with a view of its own.
-        apps::Side::Room(..) => (130, 122),
-        _ => (64, 48),
-    };
-    let (own, words) = any_order(size, side, raw);
-    assert_eq!(own[0] == 0x5333_4405, raw);
-    own.iter()
-        .enumerate()
-        .for_each(|(i, &v)| c.poke(bank, i, v));
-    // Where the other program is, from the end: before the order and the
-    // numbers.
-    let second = sefar_3d::wire::read(&own[..words], bytes as usize / 4).unwrap();
-    let second = second.vertices.map(|v| {
-        let after: usize = v.order.len() + v.uniforms.iter().map(|u| u.len()).sum::<usize>();
-        (words - after - v.program.len(), v.program.len())
-    });
-    let mut seed = 3u32;
-    let mut next = |n: usize| {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 8) as usize % n
-    };
-    let (mut refused, mut drawn) = (0, 0);
-    for round in 0..3000 {
-        let mut o = own[..words].to_vec();
-        for _ in 0..1 + next(2) {
-            // The head, the program, any word.
-            let mut at = [next(head), head + next(own[3] as usize), next(words)][round % 3];
-            if let Some((from, long)) = second
-                && round % 6 == 1
-            {
-                at = from + next(long);
-            }
-            o[at] = match next(5) {
-                0 => next(1 << 24) as u32,
-                1 => o[at] ^ 1 << next(32),
-                2 => u32::MAX,
-                3 => o[next(words)],
-                _ => next(60) as u32,
-            };
-        }
-        match e.draw_order(&mut c, 7, &o) {
-            Ok(()) => drawn += 1,
-            Err(apps::No::This(_)) => refused += 1,
-            // Some change makes a loop endless. It is a new program then.
-            Err(apps::No::Never(_)) if raw || matches!(side, apps::Side::Dream(_)) => {
-                refused += 1;
-                e.dismiss(&mut c, 7);
-                assert_eq!(e.admit(&mut c, 7, owned(0), bytes), Ok(bank));
-                e.apps.stuck = 0;
-            }
-            Err(no) => panic!("{no:?}"),
-        }
-        assert_eq!(c.stopped, 0, "outside what the kernel gave");
-    }
-    assert!(
-        refused > 500 && drawn > 200,
-        "{refused} refused, {drawn} drawn"
-    );
-    desktop_goes_on(&mut c, &mut e);
 }
 
 /// What the CPU's side of the tests costs a start of the driver, row by row.
@@ -3535,441 +3091,6 @@ fn how_long_the_references_pictures_take() {
     }
 }
 
-// ---- Corners the card works out (step C4) ----
-
-/// Something wrong with vertex programs costs those and nothing else.
-fn corners_wrong(fault: Fault, want: Option<eu::Uses>) {
-    let mut c = Card::new(800, 600, 3200);
-    c.fault = Some(fault);
-    let mut e = start(&mut c);
-    let (done, said) = try_3d(&mut c, &mut e);
-    assert_eq!(done, Ok(true), "{fault:?}");
-    assert!(e.three && e.looks && e.works() && e.draws.is_ok());
-    assert_eq!(e.restarts, 0);
-    assert_eq!((e.vertices, e.more), (want, ALL_MORE), "{fault:?}");
-    let named = said.iter().filter(|l| l.starts_with("corners"));
-    assert!(
-        named
-            .clone()
-            .any(|l| l.contains("WRONG") || l.contains("FAILED"))
-    );
-    assert_eq!(try_private(&mut c, &mut e).0, Ok(true));
-    c.give(&mut e, 800, 600);
-    give_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true), "{fault:?}");
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    for raw in [true, false] {
-        let (own, words) = any_order((120, 90), apps::Side::Plain, raw);
-        let own = own.iter().enumerate();
-        own.for_each(|(i, &v)| c.poke(bank, i, v));
-        let copy: Vec<u32> = (0..words).map(|i| c.peek(bank, i)).collect();
-        let done = e.draw_order(&mut c, 7, &copy);
-        let good = !raw || want.is_some_and(|w| w.uniforms && w.functions);
-        assert_eq!(done.is_ok(), good, "{fault:?} {raw} {done:?}");
-        assert!(good || matches!(done, Err(apps::No::This(_))));
-    }
-    desktop_goes_on(&mut c, &mut e);
-}
-#[test]
-fn a_second_corner_that_is_the_first_is_found_out() {
-    corners_wrong(Fault::Twice, None);
-}
-#[test]
-fn corners_whose_numbers_nobody_reads_are_found_out() {
-    corners_wrong(Fault::InOrder, None);
-}
-#[test]
-fn bytes_of_corners_in_another_order_are_found_out() {
-    corners_wrong(Fault::Bytes, None);
-}
-#[test]
-fn corners_that_are_no_numbers_must_draw_nothing() {
-    corners_wrong(Fault::NoNumber, None);
-}
-#[test]
-fn a_stage_for_corners_that_never_ends_is_not_used() {
-    corners_wrong(Fault::Corners, None);
-}
-#[test]
-fn corners_with_the_pixels_numbers_are_found_out() {
-    let uniforms = false;
-    corners_wrong(
-        Fault::Theirs,
-        Some(eu::Uses {
-            uniforms,
-            ..CORNERS
-        }),
-    );
-}
-
-#[test]
-fn a_loop_for_corners_without_an_end_costs_its_own_program_the_card() {
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start_for_programs(&mut c);
-    let (done, said) = try_apps(&mut c, &mut e);
-    assert_eq!(done, Ok(true));
-    let about = "a loop without an end for corners: stopped";
-    assert!(said.iter().any(|l| l.contains(about)));
-    let bytes = 1 << 20;
-    (0..2).for_each(|n| c.given.push((owned(n), owned(n) + bytes)));
-    let (bad, bad_words) = apps::endless(true).unwrap();
-    let (good, good_words) = any_order((120, 90), apps::Side::Plain, true);
-    let bank = e.admit(&mut c, 50, owned(1), bytes).unwrap();
-    c.open(bank, owned(1));
-    good.iter()
-        .enumerate()
-        .for_each(|(i, &v)| c.poke(bank, i, v));
-    for who in 0..8 {
-        let mine = e.admit(&mut c, who, owned(0), bytes).unwrap();
-        c.open(mine, owned(0));
-        let done = e.draw_order(&mut c, who, &bad[..bad_words]);
-        assert!(matches!(done, Err(apps::No::Never(_))), "{done:?}");
-        e.dismiss(&mut c, who);
-        desktop_goes_on(&mut c, &mut e);
-        assert_eq!(e.draw_order(&mut c, 50, &good[..good_words]), Ok(()));
-        assert!(e.takes_programs() && e.works());
-    }
-}
-
-/// The endless one ends with another number: it is the loop that is stopped
-/// and nothing else about that order.
-#[test]
-fn the_loop_for_corners_ends_when_it_may() {
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true));
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 3, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    let (mut own, words) = apps::endless(true).unwrap();
-    own[words - 1] = 40;
-    assert_eq!(e.draw_order(&mut c, 3, &own[..words]), Ok(()));
-}
-
-// ---- Several draws in one order ----
-
-/// A card and a program with a megabyte, whose memory is `own`.
-fn with_a_program(own: &[u32]) -> (Card, Engine) {
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true));
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    own.iter()
-        .enumerate()
-        .for_each(|(i, &v)| c.poke(bank, i, v));
-    (c, e)
-}
-
-/// The card gets the very lists that single orders make, one after the
-/// other; only the numbers they end with are others. The picture leaves the
-/// caches once before all of them, and once after.
-#[test]
-fn several_draws_are_the_lists_of_single_ones() {
-    let (size, side) = ((150, 130), apps::Side::Room(three::room::ALL, 1.0));
-    for raw in [false, true] {
-        let mut lists = Vec::new();
-        for together in [false, true] {
-            // Single orders one by one, each as it was sent.
-            let mut all = Vec::new();
-            let mut memory = vec![0; 1 << 18];
-            let mut far = sefar_3d::Far::new(&mut memory, |m, n| {
-                all.push((m.to_vec(), n));
-                Ok(())
-            })
-            .forget_depths();
-            if !raw {
-                far = far.finished_corners();
-            }
-            if together {
-                far = far.together();
-            }
-            apps::cube(&mut far, size, side).unwrap();
-            drop(far);
-            let (mut c, mut e) = with_a_program(&all[0].0);
-            let bank = e.bank_of(7).unwrap();
-            c.lists = Some(Vec::new());
-            for (own, words) in &all {
-                own.iter()
-                    .enumerate()
-                    .for_each(|(i, &v)| c.poke(bank, i, v));
-                c.flushed.clear();
-                assert_eq!(e.draw_order(&mut c, 7, &own[..*words]), Ok(()));
-                let pages = (size.0 * size.1 * 4).div_ceil(4096);
-                let of_all = c.flushed.iter().filter(|f| f.1.h == pages);
-                assert_eq!(of_all.count(), 2);
-                if together {
-                    // And the sky and the floor.
-                    assert_eq!(c.flushed.len(), 4);
-                }
-            }
-            assert_eq!(all.len() == 1, together);
-            lists.push(c.lists.take().unwrap());
-            desktop_goes_on(&mut c, &mut e);
-        }
-        assert!(lists[0].len() >= 6 && lists[0].len() == lists[1].len());
-        for (one, other) in lists[0].iter().zip(&lists[1]) {
-            let (one, other) = (one.concat(), other.concat());
-            assert_eq!(one.len(), other.len());
-            let others = one.iter().zip(&other).filter(|(a, b)| a != b).count();
-            assert!(others <= 1, "{others} other words");
-        }
-    }
-}
-
-/// Who loses the depths between two lists is not asked for several draws,
-/// and for everything else as before.
-#[test]
-fn a_card_that_forgets_depths_gets_draws_one_by_one() {
-    let mut c = Card::new(800, 600, 3200);
-    c.fault = Some(Fault::Forgets);
-    let mut e = start_for_programs(&mut c);
-    let (done, said) = try_apps(&mut c, &mut e);
-    assert_eq!(done, Ok(true));
-    let wrong = "Crossing with its own corners in one order of program 0: WRONG";
-    assert!(said.iter().any(|l| l.contains(wrong)));
-    assert!(!e.apps.together && e.apps.vertices.is_some() && e.apps.more == ALL_MORE);
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    for together in [true, false] {
-        let side = match together {
-            true => apps::Side::Crossing,
-            false => apps::Side::Plain,
-        };
-        let (own, words) = orders((120, 90), side, true, together);
-        own.iter()
-            .enumerate()
-            .for_each(|(i, &v)| c.poke(bank, i, v));
-        let done = e.draw_order(&mut c, 7, &own[..words[0]]);
-        let want = match together {
-            true => Err(apps::No::This("several draws at once")),
-            false => Ok(()),
-        };
-        assert_eq!(done, want);
-    }
-    desktop_goes_on(&mut c, &mut e);
-}
-
-/// So long that others would wait: not all of it is drawn, the program is
-/// told, and loses nothing.
-#[test]
-fn several_draws_do_not_keep_the_card_for_long() {
-    let side = apps::Side::Room(three::room::ALL, 1.0);
-    let (own, words) = orders((150, 130), side, true, true);
-    let (mut c, mut e) = with_a_program(&own);
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words[0]]), Ok(()));
-    c.pace = 15_000;
-    for _ in 0..5 {
-        let before = c.time.get();
-        c.lists = Some(Vec::new());
-        let done = e.draw_order(&mut c, 7, &own[..words[0]]);
-        assert_eq!(done, Err(apps::No::This("too much for one order")));
-        assert!(c.time.get() - before < 60_000);
-        assert_eq!(c.lists.take().unwrap().len(), 3);
-        assert!(e.takes_programs() && e.apps.stuck == 0);
-        desktop_goes_on(&mut c, &mut e);
-    }
-    c.pace = 0;
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words[0]]), Ok(()));
-}
-
-/// The second of two draws never ends.
-#[test]
-fn a_loop_without_an_end_among_several_costs_its_own_program_the_card() {
-    let (bad, bad_words) = apps::endless(false).unwrap();
-    let (good, good_words) = order((64, 48));
-    let mut both = vec![0x5333_4406, 2, good_words as u32, bad_words as u32];
-    both.extend(&good[..good_words]);
-    both.extend(&bad[..bad_words]);
-    let picture = both.len().div_ceil(1024) as u32;
-    (both[4 + 11], both[4 + good_words + 11]) = (picture, picture);
-    let (mut c, mut e) = with_a_program(&both);
-    let bytes = 1 << 20;
-    c.given.push((owned(1), owned(1) + bytes));
-    let bank = e.admit(&mut c, 50, owned(1), bytes).unwrap();
-    c.open(bank, owned(1));
-    good.iter()
-        .enumerate()
-        .for_each(|(i, &v)| c.poke(bank, i, v));
-    for _ in 0..8 {
-        c.told.take();
-        // The pointer does not wait for the end of all of them.
-        c.moves = (0..8).map(|n| (40 + n, 50)).collect();
-        let done = e.draw_order(&mut c, 7, &both);
-        assert!(c.moves.is_empty());
-        assert!(matches!(done, Err(apps::No::Never(_))), "{done:?}");
-        let told = c.told.take();
-        assert!(told.iter().any(|t| t.line.contains("draw 2 of 2; ")));
-        e.dismiss(&mut c, 7);
-        desktop_goes_on(&mut c, &mut e);
-        assert_eq!(e.draw_order(&mut c, 50, &good[..good_words]), Ok(()));
-        assert!(e.takes_programs() && e.works());
-        let mine = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-        c.open(mine, owned(0));
-    }
-}
-
-#[test]
-fn broken_orders_of_several_draws_reach_nothing_of_anybody_else() {
-    for side in [
-        apps::Side::Crossing,
-        apps::Side::Room(three::room::ALL, 1.0),
-    ] {
-        let (own, words) = orders((64, 48), side, true, true);
-        let words = words[0];
-        let (mut c, mut e) = with_a_program(&own);
-        let bank = e.bank_of(7).unwrap();
-        let count = own[1] as usize;
-        let mut heads = vec![2 + count];
-        for n in 0..count - 1 {
-            heads.push(heads[n] + (own[2 + n] & 0xffff) as usize);
-        }
-        let mut seed = 3u32;
-        let mut next = |n: usize| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 8) as usize % n
-        };
-        let (mut refused, mut drawn) = (0, 0);
-        for round in 0..1200 {
-            let mut o = own[..words].to_vec();
-            let at = match round % 4 {
-                0 => next(2 + count),
-                1 => heads[next(count)] + next(60),
-                _ => next(words),
-            };
-            o[at] = match next(6) {
-                0 => next(1 << 24) as u32,
-                1 => o[at] ^ 1 << next(32),
-                2 => u32::MAX,
-                3 => o[next(words)],
-                4 => o[at] ^ 1 << 31,
-                _ => next(60) as u32,
-            };
-            match e.draw_order(&mut c, 7, &o) {
-                Ok(()) => drawn += 1,
-                Err(apps::No::This(_)) => refused += 1,
-                Err(apps::No::Never(_)) => {
-                    refused += 1;
-                    e.dismiss(&mut c, 7);
-                    assert_eq!(e.admit(&mut c, 7, owned(0), 1 << 20), Ok(bank));
-                    e.apps.stuck = 0;
-                }
-            }
-            assert_eq!(c.stopped, 0, "outside what the kernel gave");
-        }
-        assert!(
-            refused > 200 && drawn > 100,
-            "{refused} refused, {drawn} drawn"
-        );
-        desktop_goes_on(&mut c, &mut e);
-    }
-}
-
-#[test]
-fn a_room_as_large_as_a_window_is_one_order() {
-    let side = apps::Side::Room(three::room::ALL, 1.0);
-    let (own, words) = orders((300, 300), side, true, true);
-    let (mut c, mut e) = with_a_program(&own);
-    // Within half of what an order may have, and of the memory asked for.
-    println!("SIZE {} words of {}", words[0], sefar_3d::wire::MOST_WORDS);
-    assert!(words.len() == 1 && words[0] * 2 < sefar_3d::wire::MOST_WORDS);
-    c.lists = Some(Vec::new());
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words[0]]), Ok(()));
-    assert_eq!(c.lists.take().unwrap().len(), 12);
-}
-
-/// A card that is wrong, stuck or slower with many threads keeps to few, and
-/// draws for programs all the same.
-fn too_many_threads(fault: Fault, about: &str) {
-    let mut c = Card::new(800, 600, 3200);
-    c.fault = Some(fault);
-    let mut e = start_for_programs(&mut c);
-    let (done, said) = try_apps(&mut c, &mut e);
-    assert_eq!((done, e.apps.crew), (Ok(true), Crew::FEW));
-    assert!(e.apps.shared && e.apps.together && e.apps.vertices.is_some());
-    assert!(said.iter().any(|l| l.contains(about)), "{about}");
-    let stays = "threads: 40 for pixels, 36 for corners from here on";
-    assert!(said.iter().any(|l| l == stays));
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    let (own, words) = order((120, 90));
-    let all = own.iter().enumerate();
-    all.for_each(|(i, &v)| c.poke(bank, i, v));
-    let restarts = c.restarts.len();
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words]), Ok(()));
-    assert_eq!(c.restarts.len(), restarts);
-    desktop_goes_on(&mut c, &mut e);
-}
-#[test]
-fn many_threads_that_draw_wrong_are_not_used() {
-    too_many_threads(Fault::Crowd, "WRONG");
-}
-#[test]
-fn many_threads_that_never_end_are_not_used() {
-    too_many_threads(Fault::Crowded, "threads: FAILED");
-}
-#[test]
-fn many_threads_that_take_longer_are_not_used() {
-    too_many_threads(Fault::Slower, "with 86 for pixels, 128 for corners: right");
-}
-
-/// With many, a job that never ends leaves few for all.
-#[test]
-fn many_threads_are_few_after_a_job_that_did_not_end() {
-    let mut c = Card::new(800, 600, 3200);
-    c.regs.insert(0xa01c, 7 << 8);
-    c.regs.insert(0x14_5998, 7 << 16 | 13 << 8 | 23);
-    let mut e = start_for_programs(&mut c);
-    let (done, said) = try_apps(&mut c, &mut e);
-    assert_eq!((done, e.apps.crew), (Ok(true), Crew::MANY));
-    let clock = "clock: 350 MHz, 0 asked for; from 350 to 1150 (steady 650)";
-    assert!(said.iter().any(|l| l.starts_with(clock)));
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(&mut c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    let threads = |c: &mut Card| {
-        let lists = c.lists.replace(Vec::new()).unwrap();
-        let list = lists.last().unwrap();
-        let of = |op: u32, n: usize| list.iter().rfind(|w| w[0] >> 16 == op).unwrap()[n];
-        let [pixels, corners] = [of(0x7820, 4) >> 24, of(0x7810, 5) >> 25];
-        [pixels + 1, corners + 1, of(0x7830, 1) & 0xffff]
-    };
-    c.lists = Some(Vec::new());
-    let (own, words) = any_order((120, 90), apps::Side::Plain, true);
-    let put = |c: &mut Card, bank: usize, own: &[u32]| {
-        let own = own.iter().enumerate();
-        own.for_each(|(i, &v)| c.poke(bank, i, v))
-    };
-    put(&mut c, bank, &own);
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words]), Ok(()));
-    assert_eq!(threads(&mut c), [86, 128, 704]);
-    // The desktop's own draws never have more than before.
-    desktop_goes_on(&mut c, &mut e);
-    assert_eq!(threads(&mut c)[0], 40);
-    let (bad, bad_words) = apps::endless(false).unwrap();
-    put(&mut c, bank, &bad);
-    let done = e.draw_order(&mut c, 7, &bad[..bad_words]);
-    assert!(matches!(done, Err(apps::No::Never(_))));
-    assert_eq!(e.apps.crew, Crew::FEW);
-    e.dismiss(&mut c, 7);
-    let bank = e.admit(&mut c, 8, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    put(&mut c, bank, &own);
-    assert_eq!(e.draw_order(&mut c, 8, &own[..words]), Ok(()));
-    assert_eq!(threads(&mut c), [40, 36, 64]);
-}
-
 /// As the firmware of a real one leaves it: 350 MHz of 350 to 1100, 650 for
 /// ever.
 fn at_lowest_speed(fault: Option<Fault>) -> Card {
@@ -3979,58 +3100,6 @@ fn at_lowest_speed(fault: Option<Fault>) -> Card {
     c.regs.insert(0x14_5998, 7 << 16 | 13 << 8 | 22);
     c.fault = fault;
     c
-}
-/// Program 7, and the words of its order.
-fn program_seven(c: &mut Card, e: &mut Engine) -> (Vec<u32>, usize) {
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    let (own, words) = any_order((120, 90), apps::Side::Plain, true);
-    let all = own.iter().enumerate();
-    all.for_each(|(i, &v)| c.poke(bank, i, v));
-    (own, words)
-}
-
-#[test]
-fn the_card_is_quicker_while_programs_draw() {
-    let mut c = at_lowest_speed(None);
-    let mut e = start_for_programs(&mut c);
-    let (done, said) = try_apps(&mut c, &mut e);
-    assert_eq!((done, e.pace.steady), (Ok(true), 13));
-    assert!(said.contains(&"clock: 650 MHz while programs draw, else 350".into()));
-    // Slow for the desktop, until a program draws.
-    let asked = |c: &Card| c.regs[&0xa008] >> 25;
-    assert_eq!((asked(&c), c.regs.contains_key(&0xa024)), (7, false));
-    desktop_goes_on(&mut c, &mut e);
-    let (own, words) = program_seven(&mut c, &mut e);
-    assert_eq!(asked(&c), 7);
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words]), Ok(()));
-    assert_eq!((asked(&c), c.speeds.last()), (13, Some(&13)));
-    // The desktop draws in between; a second after the last one it is slow.
-    desktop_goes_on(&mut c, &mut e);
-    assert_eq!(asked(&c), 13);
-    c.time.set(c.time.get() + 1_000_000);
-    desktop_goes_on(&mut c, &mut e);
-    assert_eq!(asked(&c), 7);
-    // A restart may forget it: it is asked for again.
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words]), Ok(()));
-    c.regs.insert(0xa008, 7 << 25);
-    c.regs.insert(0xa01c, 7 << 8);
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words]), Ok(()));
-    assert_eq!(c.speeds.last(), Some(&13));
-    // The last program is gone.
-    e.dismiss(&mut c, 7);
-    assert_eq!(asked(&c), 7);
-    // A draw that does not end: never again.
-    let (own, words) = program_seven(&mut c, &mut e);
-    let (bad, bad_words) = apps::endless(false).unwrap();
-    let done = e.draw_order(&mut c, 7, &bad[..bad_words]);
-    assert!(matches!(done, Err(apps::No::Never(_))));
-    assert_eq!((asked(&c), e.pace.steady), (7, 0));
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words]), Ok(()));
-    assert_eq!((asked(&c), c.speeds.last()), (7, Some(&7)));
-    desktop_goes_on(&mut c, &mut e);
 }
 
 /// A card that is left alone after a draw that did not end keeps its speed:
@@ -4053,77 +3122,6 @@ fn nobody_slows_down_a_card_that_hangs() {
     e.dismiss(&mut c, 7);
     e.detach(&mut c);
     assert_eq!(c.writes, writes);
-}
-
-fn too_fast(fault: Fault, about: &str) {
-    let mut c = at_lowest_speed(Some(fault));
-    // How requests are taken stays as the firmware left it.
-    let how = [(0xa014, 5), (0xa024, 0x12), (0xa068, 7), (0xa168, 9)];
-    c.regs.extend(how);
-    let mut e = start_for_programs(&mut c);
-    let (done, said) = try_apps(&mut c, &mut e);
-    assert_eq!((done, e.pace.steady), (Ok(true), 0));
-    how.iter()
-        .for_each(|(r, v)| assert_eq!(c.regs[r], *v, "{r:x}"));
-    assert_eq!((e.apps.crew, c.stopped), (Crew::MANY, 0));
-    assert!(said.iter().any(|l| l.contains(about)), "{about}");
-    assert!(said.contains(&"clock: 350 MHz from here on".into()));
-    let (own, words) = program_seven(&mut c, &mut e);
-    let restarts = c.restarts.len();
-    assert_eq!(e.draw_order(&mut c, 7, &own[..words]), Ok(()));
-    assert_eq!(c.restarts.len(), restarts);
-    assert_eq!((c.regs[&0xa008] >> 25, c.speeds.last()), (7, Some(&7)));
-    desktop_goes_on(&mut c, &mut e);
-}
-#[test]
-fn a_speed_that_draws_wrong_is_not_used() {
-    too_fast(Fault::Haste, "with 650: WRONG");
-}
-#[test]
-fn a_speed_at_which_nothing_ends_is_not_used() {
-    too_fast(Fault::Hasted, "clock: FAILED");
-}
-#[test]
-fn a_speed_that_is_no_quicker_is_not_used() {
-    too_fast(Fault::Heavy, "with 650: right");
-}
-#[test]
-fn a_card_that_does_not_follow_keeps_its_speed() {
-    too_fast(Fault::Lazy, "requests are as they were again");
-}
-
-#[test]
-fn requests_are_made_to_count_if_they_do_not() {
-    let mut c = at_lowest_speed(Some(Fault::Closed));
-    let mut e = start_for_programs(&mut c);
-    let (done, said) = try_apps(&mut c, &mut e);
-    assert_eq!((done, e.pace.steady), (Ok(true), 13));
-    assert!(said.iter().any(|l| l.contains("it did not follow")));
-    assert_eq!((c.regs[&0xa024], c.regs[&0xa014]), (0xd92, 0x1607_0000));
-    // But not where that could interrupt.
-    let mut c = at_lowest_speed(Some(Fault::Closed));
-    c.regs.insert(0x4_402c, 1);
-    let mut e = start_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true));
-    assert_eq!((e.pace.steady, c.regs.get(&0xa024)), (0, None));
-}
-
-/// Nothing is asked of a card whose firmware chose a higher speed, or that
-/// names none.
-#[test]
-fn a_card_with_a_speed_of_its_own_keeps_it() {
-    for (asked, can) in [(20 << 25, 7 << 16 | 13 << 8 | 22), (7 << 25, 0)] {
-        let mut c = at_lowest_speed(None);
-        c.regs.insert(0xa008, asked);
-        c.regs.insert(0x14_5998, can);
-        let mut e = start_for_programs(&mut c);
-        let (done, said) = try_apps(&mut c, &mut e);
-        assert_eq!((done, e.pace.steady), (Ok(true), 0));
-        assert!(said.contains(&"clock: stays as the firmware has it".into()));
-        let (own, words) = program_seven(&mut c, &mut e);
-        assert_eq!(e.draw_order(&mut c, 7, &own[..words]), Ok(()));
-        assert_eq!((c.regs[&0xa008], c.speeds.last()), (asked, Some(&7)));
-    }
 }
 
 /// What the card is told for orders older drivers take too: every command,
@@ -4211,506 +3209,3 @@ const OLD_ORDERS: [u64; 7] = [
     0x67e2_66ac_913e_f09b,
     0xddea_d0e1_d21e_1706,
 ];
-
-/// What the start says of all that pages have beside, on a card of either
-/// kind in what the manual leaves open.
-#[test]
-fn stencils_lines_and_points_are_the_references() {
-    for (turned, half) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut c = Card::new(800, 600, 3200);
-        (c.turned, c.half) = (turned, half);
-        let mut e = start(&mut c);
-        assert_eq!(try_3d(&mut c, &mut e).0, Ok(true));
-        let tiles = three::rest::Tiles { turned, half };
-        assert_eq!((e.rest.tiles, e.rest.right), (tiles, [true; 9]));
-        assert_eq!(e.restarts, 0);
-    }
-}
-
-/// One of them wrong: that one is not used, and all others are.
-#[test]
-fn one_of_the_rest_that_is_wrong_is_not_used() {
-    use three::rest::*;
-    for (fault, wrong) in [
-        (Fault::Marks, STENCILS),
-        (Fault::Range, RANGE),
-        (Fault::Given, GIVEN_COLORS),
-        (Fault::Unmoved, MOVED),
-        (Fault::Strips, STRIPS),
-        (Fault::Lines, LINES),
-        (Fault::Small, POINTS),
-        (Fault::Flat, LOOKS),
-    ] {
-        let mut c = Card::new(800, 600, 3200);
-        c.fault = Some(fault);
-        let mut e = start(&mut c);
-        assert_eq!(try_3d(&mut c, &mut e).0, Ok(true));
-        let mut want = [true; 9];
-        want[wrong] = false;
-        assert_eq!((e.rest.right, e.restarts), (want, 0), "{fault:?}");
-        assert_eq!(
-            e.more,
-            three::More::default().with(three::More::default(), |_, _| true)
-        );
-    }
-}
-
-// ---- Pictures that stay in a program's memory (step D-3) ----
-
-/// Every order a row of the start's pictures makes: the memory before it,
-/// and how many words it has.
-fn letters(row: usize) -> Vec<(Vec<u32>, usize)> {
-    use sefar_3d::shared::{Near, StandIn};
-    let mut all = Vec::new();
-    let mut memory = vec![0; 1 << 18];
-    let mut by = StandIn::default();
-    let mut near = Near {
-        memory: &mut memory,
-        run: Box::new(|own, words| {
-            all.push((own.to_vec(), words));
-            by.run(own, words);
-            Ok(())
-        }),
-        rgba: row % 2 == 1,
-        turned: false,
-        why: Default::default(),
-    };
-    three::rest::rows().unwrap()[row].draw(&mut near).unwrap();
-    drop(near);
-    all
-}
-fn ask(
-    c: &mut Card,
-    e: &mut Engine,
-    bank: usize,
-    own: &[u32],
-    words: usize,
-) -> Result<(), apps::No> {
-    own.iter()
-        .enumerate()
-        .for_each(|(i, &v)| c.poke(bank, i, v));
-    let room = Rect {
-        x: 0,
-        y: 0,
-        w: 1024,
-        h: own.len() as u32 / 1024,
-    };
-    c.flush(bank, PAGE, room);
-    let done = e.draw_order(c, 7, &own[..words]);
-    c.flush(bank, PAGE, room);
-    done
-}
-fn answer(c: &Card, bank: usize) -> sefar_3d::shared::Reply {
-    let words = core::array::from_fn(|n| c.peek(bank, n));
-    sefar_3d::shared::hear(&words).unwrap()
-}
-fn in_its_memory(c: &mut Card) -> (Engine, usize) {
-    let mut e = start_for_programs(c);
-    assert_eq!(try_apps(c, &mut e).0, Ok(true));
-    let bytes = 1 << 20;
-    c.given.push((owned(0), owned(0) + bytes));
-    let bank = e.admit(c, 7, owned(0), bytes).unwrap();
-    c.open(bank, owned(0));
-    (e, bank)
-}
-
-#[test]
-fn pictures_that_stay_wrong_cost_only_themselves() {
-    for fault in [Fault::BlueFirst, Fault::InOrder] {
-        let mut c = Card::new(800, 600, 3200);
-        let mut e = start_for_programs(&mut c);
-        c.fault = Some(fault);
-        let (done, said) = try_apps(&mut c, &mut e);
-        if fault == Fault::BlueFirst {
-            assert_eq!(done, Ok(true));
-            assert!(said.iter().any(|l| l.contains("red first: WRONG")));
-            assert!(e.apps.vertices.is_some() && e.takes_programs());
-        }
-        assert!(!e.apps.shared, "{fault:?}");
-        desktop_goes_on(&mut c, &mut e);
-    }
-}
-
-/// The answer says how many are done; the rest is left as it was.
-#[test]
-fn draws_before_a_refused_one_are_done() {
-    use sefar_3d::shared::{Letter, read};
-    let mut c = Card::new(800, 600, 3200);
-    let (mut e, bank) = in_its_memory(&mut c);
-    let (own, words) = letters(three::rest::DEPTHS_STAY).remove(0);
-    let (canvas, works) = read(&own[..words], own.len()).unwrap().unwrap();
-    let good = works[0].clone();
-    for lacks in [false, true] {
-        e.rest.right[three::rest::STRIPS] = !lacks;
-        let mut all = Letter::new(canvas);
-        all.add(&good).unwrap();
-        all.add(&good).unwrap();
-        let mut strip = good.clone();
-        strip.topology = sefar_3d::Topology::Strip;
-        all.add(&strip).unwrap();
-        all.add(&good).unwrap();
-        let order: Vec<u32> = all.words().collect();
-        let mut memory = own.clone();
-        memory[..order.len()].copy_from_slice(&order);
-        assert_eq!(ask(&mut c, &mut e, bank, &memory, order.len()), Ok(()));
-        let a = answer(&c, bank);
-        let want = if lacks {
-            (2, "strips and fans")
-        } else {
-            (4, "")
-        };
-        assert_eq!((a.done, &a.why[..]), want);
-        assert_eq!(a.most_pixels, sefar_3d::wire::MOST_PIXELS as u32);
-    }
-    // Only the question.
-    let hello = sefar_3d::shared::greeting();
-    assert_eq!(ask(&mut c, &mut e, bank, &hello, hello.len()), Ok(()));
-    assert_eq!((answer(&c, bank).done, &answer(&c, bank).why[..]), (0, ""));
-    desktop_goes_on(&mut c, &mut e);
-}
-
-/// What gets stuck costs its program the card; three times in a row, and
-/// nobody draws like this any more, but all else goes on.
-#[test]
-fn pages_that_never_end_cost_only_this_way_of_drawing() {
-    let mut c = Card::new(800, 600, 3200);
-    let (mut e, _) = in_its_memory(&mut c);
-    e.dismiss(&mut c, 7);
-    let (own, words) = letters(three::rest::DEPTHS_STAY).remove(0);
-    let (plain, plain_words) = order((120, 90));
-    for n in 0..3 {
-        assert!(e.apps.shared);
-        let bank = e.admit(&mut c, 7, owned(0), 1 << 20).unwrap();
-        c.open(bank, owned(0));
-        c.patience = Some(0);
-        let done = ask(&mut c, &mut e, bank, &own, words);
-        assert!(matches!(done, Err(apps::No::Never(_))), "{done:?}");
-        assert_eq!(answer(&c, bank).done, 0);
-        c.patience = None;
-        e.dismiss(&mut c, 7);
-        desktop_goes_on(&mut c, &mut e);
-        assert_eq!(e.apps.shared, n < 2);
-    }
-    let bank = e.admit(&mut c, 7, owned(0), 1 << 20).unwrap();
-    c.open(bank, owned(0));
-    assert!(e.takes_programs() && e.works());
-    assert_eq!(ask(&mut c, &mut e, bank, &plain, plain_words), Ok(()));
-    let done = ask(&mut c, &mut e, bank, &own, words);
-    assert!(matches!(done, Err(apps::No::This(_))), "{done:?}");
-}
-
-#[test]
-fn broken_orders_on_pictures_that_stay_neither() {
-    use three::rest::*;
-    broken_letters([DEPTHS_STAY, LOOKS]);
-}
-#[test]
-fn broken_orders_with_stencils_and_points_neither() {
-    use three::rest::*;
-    broken_letters([STENCILS, POINTS]);
-}
-fn broken_letters(rows: [usize; 2]) {
-    let mut c = Card::new(800, 600, 3200);
-    let (mut e, bank) = in_its_memory(&mut c);
-    let mut seed = 9u32;
-    let mut next = |n: usize| {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 8) as usize % n
-    };
-    let (mut refused, mut drawn) = (0, 0);
-    for (own, words) in rows.map(|row| letters(row).pop().unwrap()) {
-        own.iter()
-            .enumerate()
-            .for_each(|(i, &v)| c.poke(bank, i, v));
-        for round in 0..400 {
-            let mut o = own[..words].to_vec();
-            for _ in 0..1 + next(2) {
-                // The head, the draw after the programs, any word.
-                let programs = 12 + o[12] as usize % words + 1;
-                let draws = (programs + 1 + own[programs] as usize) % words;
-                let at = match round % 4 {
-                    0 => next(12),
-                    1 | 2 => draws + next(words - draws),
-                    _ => next(words),
-                };
-                o[at] = match next(5) {
-                    0 => next(1 << 24) as u32,
-                    1 => o[at] ^ 1 << next(32),
-                    2 => u32::MAX,
-                    3 => o[next(words)],
-                    _ => next(60) as u32,
-                };
-            }
-            // Millions of corners take the model too long.
-            if let Ok(Some((_, all))) = sefar_3d::shared::read(&o, own.len())
-                && all.iter().any(|w| w.count > 3000)
-            {
-                continue;
-            }
-            match e.draw_order(&mut c, 7, &o) {
-                Ok(()) if answer(&c, bank).done == 1 => drawn += 1,
-                Ok(()) | Err(apps::No::This(_)) => refused += 1,
-                Err(no) => panic!("{no:?}"),
-            }
-            assert_eq!(c.stopped, 0, "outside what the kernel gave");
-        }
-    }
-    assert!(
-        refused > 100 && drawn > 100,
-        "{refused} refused, {drawn} drawn"
-    );
-    desktop_goes_on(&mut c, &mut e);
-}
-
-/// A vertex's number times its bytes may come out as any address. What the
-/// program before left in the driver's pages must not be there.
-#[test]
-fn no_number_of_a_vertex_leads_to_another_program() {
-    use sefar_3d::shared::{Letter, read};
-    let mut c = Card::new(800, 600, 3200);
-    let (mut e, bank) = in_its_memory(&mut c);
-    let bytes = 1 << 20;
-    c.given.push((owned(1), owned(1) + bytes));
-    let other = e.admit(&mut c, 8, owned(1), bytes).unwrap();
-    c.open(other, owned(1));
-    let parts = apps::parts_with(e.apps.uses, e.apps.more).unwrap();
-    let sides = [
-        (any_order((120, 90), apps::Side::Plain, true), true),
-        (
-            any_order((130, 122), apps::Side::Room(parts, 1.1), true),
-            true,
-        ),
-        // Also what the program itself drew in the old way.
-        (any_order((120, 90), apps::Side::Plain, true), false),
-    ];
-    let (mut own, words) = letters(three::rest::DEPTHS_STAY).remove(0);
-    let first = own.clone();
-    let (canvas, works) = read(&first[..words], own.len()).unwrap().unwrap();
-    for ((theirs, their_words), another) in sides {
-        let (who, at) = if another { (8, other) } else { (7, bank) };
-        theirs
-            .iter()
-            .enumerate()
-            .for_each(|(i, &v)| c.poke(at, i, v));
-        assert_eq!(e.draw_order(&mut c, who, &theirs[..their_words]), Ok(()));
-        // Four numbers a vertex: every word of those pages can be hit.
-        let mut w = works[0].clone();
-        w.topology = sefar_3d::Topology::Points;
-        w.stride = 16;
-        w.attributes.iter_mut().for_each(|a| a.offset = 0);
-        let vertices = apps::SHARED_AT + w.vertices.0 as u32 * 4;
-        assert_eq!(vertices % 16, 0);
-        let mut seen = 0;
-        for (from, pages) in [
-            (apps::WORK_AT, apps::WORK_PAGES as u32),
-            (apps::DEPTHS_AT, 16),
-        ] {
-            // Every one in the first pages, then every 61st.
-            let all: Vec<u32> = (0..pages * 256)
-                .filter(|n| *n < three::CORNERS_FROM as u32 * 256 || n % 61 == 0)
-                .map(|n| (from + n * 16).wrapping_sub(vertices) / 16)
-                .collect();
-            for some in all.chunks(6000) {
-                let at = 1024 * 200;
-                own[at..at + some.len()].copy_from_slice(some);
-                (w.order, w.count) = (Some(at), some.len() as u32);
-                let mut letter = Letter::new(canvas);
-                letter.add(&w).unwrap();
-                let order: Vec<u32> = letter.words().collect();
-                own[..order.len()].copy_from_slice(&order);
-                c.fetched = Some(Vec::new());
-                assert_eq!(ask(&mut c, &mut e, bank, &own, order.len()), Ok(()));
-                assert_eq!(answer(&c, bank).done, 1, "{}", answer(&c, bank).why);
-                for (at, v) in c.fetched.take().unwrap() {
-                    // Its own tables and programs, and nothing besides.
-                    let mine = apps::WORK_AT + three::CORNERS_FROM as u32 * PAGE;
-                    assert!(v == 0 || at < mine, "{v:#x} at {at:#x}");
-                    seen += usize::from(v != 0);
-                }
-                // Nor is anything left between those.
-                let own_pages = |c: &Card| -> Vec<[u32; 1024]> {
-                    let all = 0..three::CORNERS_FROM as u64;
-                    let page = |n| c.memory.get(&(WORK_AT + n * 4096));
-                    all.map(|n| page(n).copied().unwrap_or([0; 1024])).collect()
-                };
-                let after = own_pages(&c);
-                // As it is on pages that were never used.
-                for n in 0..three::CORNERS_FROM as u64 {
-                    c.memory.remove(&(WORK_AT + n * 4096));
-                }
-                assert_eq!(ask(&mut c, &mut e, bank, &own, order.len()), Ok(()));
-                assert!(!another || own_pages(&c) == after);
-            }
-        }
-        println!("{seen} words of its own");
-    }
-}
-
-/// Orders as the browser wrote them for real pages, on the model card and
-/// by the reference. `SEFAR_ORDERS` is a log of `bochsdrv` built with
-/// `SEFAR_TEST_TOLD=1`. What the pictures held is not in it: noise here.
-#[test]
-#[ignore = "needs a log of the browser's orders"]
-fn orders_of_pages() {
-    use sefar_3d::{
-        shared::{Letter, StandIn, read},
-        tiles,
-    };
-    const ROOM: usize = (8 << 20) / 4;
-    let log = std::fs::read_to_string(std::env::var("SEFAR_ORDERS").unwrap()).unwrap();
-    // What it is, where, and the words.
-    let mut told: Vec<(char, usize, usize, Vec<u32>)> = Vec::new();
-    for line in log.lines().filter_map(|l| l.strip_prefix('@')) {
-        let mut all = line.split_whitespace();
-        if line.starts_with(['m', 'o']) {
-            let what = all.next().unwrap().chars().next().unwrap();
-            let mut n = || all.next().unwrap().parse::<usize>().unwrap();
-            told.push((what, n(), n(), Vec::new()));
-        } else if let Some(last) = told.last_mut() {
-            last.3
-                .extend(all.map(|v| u32::from_str_radix(v, 16).unwrap()));
-        }
-    }
-    for (what, _, count, words) in &mut told {
-        // Of a long list the log has the beginning.
-        assert!(words.len() == *count || *what == 'm' && words.len() >= 768);
-        *words = words.iter().copied().cycle().take(*count).collect();
-    }
-    let mut c = Card::new(800, 600, 3200);
-    let mut e = start_for_programs(&mut c);
-    assert_eq!(try_apps(&mut c, &mut e).0, Ok(true));
-    c.given.push((owned(0), owned(0) + (ROOM as u64) * 4));
-    let bank = e.admit(&mut c, 7, owned(0), ROOM as u64 * 4).unwrap();
-    c.open(bank, owned(0));
-    let mut by = StandIn::new(e.rest.tiles.turned);
-    let mut next = 1u32;
-    let mut noise = || {
-        next = next.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        next >> 8 ^ next << 13
-    };
-    let (mut pieces, mut draws, mut seen) = (Vec::new(), 0, 0);
-    let (mut depths, mut stencils) = (0, 0);
-    let mut wrong = std::collections::BTreeMap::<String, usize>::new();
-    for (what, at, _, words) in told {
-        if what == 'm' {
-            pieces.push((at, words));
-            continue;
-        }
-        let pieces = core::mem::take(&mut pieces);
-        let (canvas, works) = read(&words, 1 << 30).unwrap().unwrap();
-        for work in &works {
-            // Each alone, and all it names close together.
-            let mut own = vec![0u32; ROOM];
-            let mut end = 64 * 1024;
-            let mut room = |words: usize| {
-                let at = end;
-                end = (at + words).next_multiple_of(1024);
-                assert!(end <= ROOM, "this test's memory is too small");
-                at
-            };
-            let mut w = work.clone();
-            let mut c7 = canvas;
-            let size = (c7.pitch * c7.height) as usize;
-            c7.color = room(size + 1024) + canvas.color % 1024;
-            own[c7.color..c7.color + size].fill_with(&mut noise);
-            let bytes = |(pitch, lines): (u32, u32)| (pitch * lines) as usize / 4;
-            let deep = bytes(tiles::depths(c7.width, c7.height));
-            let marks = bytes(tiles::stencils(c7.width, c7.height));
-            c7.depth = canvas.depth.map(|_| room(deep));
-            c7.stencil = canvas.stencil.map(|_| room(marks));
-            c7.turned = e.rest.tiles.turned;
-            if let Some(at) = c7.depth {
-                own[at..at + deep].fill_with(|| ((noise() % 4096) as f32 / 4095.0).to_bits());
-            }
-            if let Some(at) = c7.stencil {
-                own[at..at + marks].fill_with(|| noise() & 0x0303_0303);
-            }
-            for (t, _) in &mut w.textures {
-                let words = match t.look.depth {
-                    true => bytes(tiles::depths(t.width, t.height)),
-                    false => t.words(),
-                };
-                t.at = room(words);
-                match t.look.depth {
-                    true => own[t.at..t.at + words]
-                        .fill_with(|| ((noise() % 4096) as f32 / 4095.0).to_bits()),
-                    false => own[t.at..t.at + words].fill_with(&mut noise),
-                }
-            }
-            let mut put = |at: usize, n: usize, to: usize| {
-                let (_, all) = pieces.iter().find(|p| p.0 == at && p.1.len() == n).unwrap();
-                own[to..to + n].copy_from_slice(all);
-            };
-            let to = room(w.vertices.1);
-            put(w.vertices.0, w.vertices.1, to);
-            w.vertices.0 = to;
-            if let Some(at) = w.order {
-                let to = room(w.count as usize);
-                put(at, w.count as usize, to);
-                w.order = Some(to);
-            }
-            let mut letter = Letter::new(c7);
-            letter.add(&w).unwrap();
-            let mut n = 0;
-            for v in letter.words() {
-                (own[n], n) = (v, n + 1);
-            }
-            let mut want = own.clone();
-            assert_eq!(by.run(&mut want, n).why, "");
-            assert_eq!(ask(&mut c, &mut e, bank, &own, n), Ok(()));
-            let said = answer(&c, bank);
-            draws += 1;
-            let result = if said.done != 1 {
-                format!("refused: {}", said.why)
-            } else {
-                let picture = |m: &dyn Fn(usize) -> u32| -> Vec<u32> {
-                    let all = (0..c7.height).flat_map(|y| (0..c7.width).map(move |x| (x, y)));
-                    all.map(|(x, y)| m(c7.color + (y * c7.pitch + x) as usize))
-                        .collect()
-                };
-                let got = picture(&|n| c.peek(bank, n));
-                let want_all = &want;
-                let want = picture(&|n| want_all[n]);
-                seen += usize::from(want != picture(&|n| own[n]));
-                let near = |a: u32, b: u32| {
-                    let far = |s: u32| (a >> s & 255).abs_diff(b >> s & 255) > 2;
-                    ![0, 8, 16, 24].into_iter().any(far)
-                };
-                let odd = got.iter().zip(&want).filter(|(a, b)| !near(**a, **b));
-                // The processor goes on where the card stopped, on the same
-                // depths and marks: these count as much as the colours.
-                let far = c7.depth.map_or(0, |at| {
-                    let apart = |n| f32::from_bits(c.peek(bank, n)) - f32::from_bits(want_all[n]);
-                    let all = (at..at + deep).filter(|&n| want_all[n] != own[n]);
-                    depths += usize::from(all.clone().next().is_some());
-                    (at..at + deep)
-                        .filter(|&n| apart(n).abs() > 1e-4 || apart(n).is_nan())
-                        .count()
-                });
-                let other = c7.stencil.map_or(0, |at| {
-                    stencils += usize::from(want_all[at..at + marks] != own[at..at + marks]);
-                    let bytes = |v: u32| v.to_le_bytes();
-                    (at..at + marks)
-                        .flat_map(|n| bytes(c.peek(bank, n) ^ want_all[n]))
-                        .filter(|&b| b != 0)
-                        .count()
-                });
-                match (odd.count(), far, other) {
-                    (n, f, o) if n.max(f).max(o) * 50 <= got.len() => "good".into(),
-                    all => format!(
-                        "{all:?} of {} colours, depths, marks wrong, {:?}",
-                        got.len(),
-                        w.topology
-                    ),
-                }
-            };
-            *wrong.entry(result).or_default() += 1;
-        }
-    }
-    println!(
-        "{draws} draws of pages, {seen} of them seen, {depths} changed depths, \
-         {stencils} marks: {wrong:#?}"
-    );
-    assert!(seen * 2 > draws);
-    assert!(wrong.keys().all(|k| k == "good"));
-}

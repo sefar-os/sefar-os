@@ -232,6 +232,14 @@ struct Notice {
     end: u64,
 }
 
+// Open the compressed executable away from the event loop. The descriptor
+// pins the program until spawn has attached its own address-space reference.
+struct BrowserLoad {
+    user: u32,
+    thread: os::thread::JoinHandle,
+    result: alloc::sync::Arc<os::thread::Mutex<Option<os::Result<u64>>>>,
+}
+
 type Menu = (i32, i32, Vec<(String, MenuAct)>);
 
 /// What a right-click menu item does.
@@ -543,6 +551,8 @@ pub struct Ui {
     /// Last click on a title bar (time, window index), for double-clicks.
     last_title_click: (u64, usize),
     snap: Option<Rect>,
+    browser_load: Option<BrowserLoad>,
+    live_browser_home: Option<String>,
     zombies: Vec<u64>,
     /// The text editors and picture viewers running.
     docs: Vec<documents::Doc>,
@@ -717,6 +727,8 @@ fn main(args: &[&str]) -> i32 {
         jobs: Vec::new(),
         last_title_click: (0, usize::MAX),
         snap: None,
+        browser_load: None,
+        live_browser_home: None,
         zombies: Vec::new(),
         docs: Vec::new(),
         leave_until: 0,
@@ -803,6 +815,7 @@ fn main(args: &[&str]) -> i32 {
         files::make_folders();
     }
     theme::set_contrast(ui.preferences.contrast);
+    settings::reading(ui.preferences.reading);
     ui.refresh();
     ui.media = files::mounted_media();
     if ui.gate.is_some() {
@@ -829,6 +842,8 @@ fn main(args: &[&str]) -> i32 {
     ui.render();
 
     let mut last_sec = u64::MAX;
+    let mut on_battery = false;
+    let mut quiet_since = os::uptime_ms();
     let began = os::uptime_ms();
     loop {
         let mut changed = false;
@@ -843,6 +858,11 @@ fn main(args: &[&str]) -> i32 {
         for e in &mut events[..n] {
             if matches!(e.kind, EV_KEY | EV_MOUSE | EV_WHEEL) {
                 ui.preferences.active = os::uptime_ms();
+            }
+            // Releasing the button that requested standby must not wake it.
+            if ui.preferences.dark && e.kind == EV_MOUSE && e.a & 7 == 0 && e.b == 0 && e.c == 0 {
+                ui.buttons = 0;
+                continue;
             }
             // What wakes a dark screen does nothing else.
             if matches!(e.kind, EV_KEY | EV_MOUSE | EV_WHEEL | EV_POWER) && ui.wake() {
@@ -885,8 +905,10 @@ fn main(args: &[&str]) -> i32 {
             }
         }
         changed |= ui.heard(&events[..n]);
+        ui.ahead.recycle(events);
         changed |= ui.pump_terminals();
         changed |= ui.pump_jobs();
+        changed |= ui.finish_browser_load();
         changed |= ui.pump_wayland();
         ui.wayland_focus();
         changed |= ui.poll_consent();
@@ -901,6 +923,7 @@ fn main(args: &[&str]) -> i32 {
         }
         if now / 1000 != last_sec {
             last_sec = now / 1000;
+            on_battery = os::battery().is_some_and(|b| b.ac == Some(false) && !b.charging);
             let recording = ui.sound.recording.clone();
             ui.refresh();
             changed |= recording != ui.sound.recording;
@@ -975,8 +998,37 @@ fn main(args: &[&str]) -> i32 {
             ui.move_cursor();
         }
         ui.report_timing();
+        if n != 0 || changed || partial.is_some() {
+            quiet_since = now;
+        }
         if n == 0 && !changed && partial.is_none() {
-            os::sleep_ms(10);
+            // Keep interactive clients responsive, but let input interrupt an
+            // idle desktop immediately instead of polling 100 times per second.
+            let busy = !ui.zombies.is_empty()
+                || ui
+                    .wins
+                    .iter()
+                    .any(|w| matches!(w.app, App::Wayland(_) | App::Term(_)));
+            // Input interrupts these waits. Back off only with no client
+            // polling for frames or terminal output.
+            os::input_wait(if ui.preferences.dark && !busy {
+                250
+            } else if ui.preferences.dark {
+                100
+            } else if on_battery
+                && now.saturating_sub(quiet_since) >= 2000
+                && ui.consent.is_none()
+                && ui.zombies.is_empty()
+            {
+                // Input interrupts the wait. Any damage restores the normal cadence.
+                if busy { 20 } else { 150 }
+            } else if busy || now.saturating_sub(ui.preferences.active) < 1000 {
+                10
+            } else if ui.wins.is_empty() && now.saturating_sub(ui.preferences.active) >= 5000 {
+                100
+            } else {
+                40
+            });
         }
     }
 }
@@ -1703,6 +1755,11 @@ impl Ui {
             self.users_pg = users_page::Page::default();
         }
         let mut w = self.wins.remove(i);
+        if matches!(w.app, App::Files(_))
+            && !self.wins.iter().any(|w| matches!(w.app, App::Files(_)))
+        {
+            thumbs::trim();
+        }
         if let App::Files(f) = &w.app
             && let Some(client) = f.chooses()
         {
@@ -4036,7 +4093,13 @@ impl Ui {
                 Panel::None => {}
             }
             if self.panel == Panel::None {
-                if let Some(n) = &self.notice {
+                if self.browser_load.is_some() && self.notice.is_none() {
+                    self.draw_banner(
+                        "Sefar Browser",
+                        self.t("Opening the browser…", "جارٍ فتح المتصفح…"),
+                        Hit::Nothing,
+                    );
+                } else if let Some(n) = &self.notice {
                     let (title, text) = (n.title.clone(), n.text.clone());
                     self.draw_banner(&title, &text, Hit::Notice);
                 } else if !self.preferences.silent()
@@ -5165,20 +5228,125 @@ impl Ui {
     }
 
     fn start_user_app(&mut self, i: usize) {
+        if self
+            .user_apps
+            .get(i)
+            .is_some_and(|a| a.program == userapps::BROWSER)
+        {
+            if self.browser_load.is_some() {
+                return;
+            }
+            let result = alloc::sync::Arc::new(os::thread::Mutex::new(None));
+            let done = result.clone();
+            match os::thread::spawn(move || {
+                let opened = os::open(userapps::BROWSER, os::o::READ);
+                *done.lock() = Some(opened);
+            }) {
+                Ok(thread) => {
+                    self.browser_load = Some(BrowserLoad {
+                        user: self.user_uid,
+                        thread,
+                        result,
+                    })
+                }
+                Err(e) => self.browser_failed(e),
+            }
+            return;
+        }
+        self.launch_ready(i);
+    }
+
+    fn browser_failed(&mut self, e: os::Errno) {
+        os::println!("[desktop] cannot open browser: {}", e);
+        self.notice = Some(Notice {
+            title: "Sefar Browser".into(),
+            text: self
+                .t("Could not open the browser.", "تعذّر فتح المتصفح.")
+                .into(),
+            tab: 12,
+            from: None,
+            end: os::uptime_ms() + 5000,
+        });
+    }
+
+    fn finish_browser_load(&mut self) -> bool {
+        let Some(job) = &self.browser_load else {
+            return false;
+        };
+        let Some(result) = job.result.lock().take() else {
+            return false;
+        };
+        let job = self.browser_load.take().unwrap();
+        let _ = job.thread.join();
+        match result {
+            Ok(fd) => {
+                if job.user == self.user_uid
+                    && !self.locked
+                    && let Some(i) = self
+                        .user_apps
+                        .iter()
+                        .position(|a| a.program == userapps::BROWSER)
+                {
+                    self.launch_ready(i);
+                }
+                let _ = os::close(fd);
+            }
+            Err(e) => self.browser_failed(e),
+        }
+        true
+    }
+
+    fn launch_ready(&mut self, i: usize) {
         let Some(a) = self.user_apps.get(i).cloned() else {
             return;
         };
-        if let Some(tool) = documents::Tool::of(&a.program) {
+        if let Some(tool) = a.tool() {
             return self.open_document(tool, None);
         }
         // An installed app runs as the person, like the terminal.
         let home = os::users::find(&self.user).map(|u| u.home);
+        // A live USB without an account has a read-only root. Give Chromium
+        // a private temporary profile parent for this desktop session.
+        let home = if a.program == userapps::BROWSER && !self.installed && self.user_uid == 0 {
+            if self.live_browser_home.is_none() {
+                let mut nonce = [0u8; 8];
+                os::getrandom(&mut nonce);
+                let path = format!("/tmp/browser-{:016x}", u64::from_le_bytes(nonce));
+                if let Err(e) = os::mkdir(&path).and_then(|_| os::chmod(&path, 0o700)) {
+                    return self.browser_failed(e);
+                }
+                self.live_browser_home = Some(path);
+            }
+            self.live_browser_home.clone()
+        } else {
+            home
+        };
         // The browser keeps passwords only with a key; no other program
         // is given one yet.
         let key = (a.program == userapps::BROWSER)
             .then(|| self.vault.as_ref()?.pipe_for(&a.id))
             .flatten();
-        let pid = self.start_as_person(|_| userapps::start(&a, home.as_deref(), key));
+        let pid = if a.program.starts_with("/disk/apps/") {
+            let rights = self.app_rights(&a);
+            if self.user_uid != 0 && home.is_none() {
+                return;
+            }
+            let roots = [wayland::SOCKET, libsefar::audio::SOCKET];
+            if self.user_uid != 0 && os::spawn_as(Some((self.user_uid, &roots))).is_err() {
+                return;
+            }
+            os::audit(&format!("app started: {}", a.id));
+            let pid = os::spawn_limited(&a.program, &a.id, rights | os::cap::FS_WRITE);
+            if self.user_uid != 0 {
+                let _ = os::spawn_as(None);
+            }
+            if let Err(e) = pid {
+                os::println!("[apps] {}: {}", a.id, e);
+            }
+            pid.ok()
+        } else {
+            self.start_as_person(|_| userapps::start(&a, home.as_deref(), key))
+        };
         if let Some(fd) = key {
             let _ = os::close(fd);
         }

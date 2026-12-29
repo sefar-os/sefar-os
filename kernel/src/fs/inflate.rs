@@ -27,6 +27,16 @@ struct Bits<'a> {
 
 impl<'a> Bits<'a> {
     fn refill(&mut self) {
+        // Decode a whole number of bytes. Do not count the overlapping
+        // high bits: byte_pos() must still locate the gzip trailer exactly.
+        if self.n <= 56 && self.d.len() - self.pos >= 8 {
+            let count = (64 - self.n) / 8;
+            let word = u64::from_le_bytes(self.d[self.pos..self.pos + 8].try_into().unwrap());
+            self.buf |= word << self.n;
+            self.pos += count as usize;
+            self.n += count * 8;
+            return;
+        }
         while self.n <= 56 && self.pos < self.d.len() {
             self.buf |= (self.d[self.pos] as u64) << self.n;
             self.pos += 1;
@@ -215,9 +225,16 @@ impl Out<'_> {
         if dist >= len {
             self.win.extend_from_within(start..start + len);
         } else {
-            for i in 0..len {
-                let b = self.win[start + i];
-                self.win.push(b);
+            // Overlapping matches repeat the prefix, doubling the available run.
+            if dist == 1 {
+                self.win.resize(start + 1 + len, self.win[start]);
+            } else {
+                let mut left = len;
+                while left != 0 {
+                    let take = left.min(self.win.len() - start);
+                    self.win.extend_from_within(start..start + take);
+                    left -= take;
+                }
             }
         }
         if self.win.len() >= FLUSH_AT {
@@ -300,7 +317,16 @@ fn dynamic(b: &mut Bits) -> Result<(Huffman, Huffman), Error> {
 
 /// Decompress the gzip file `src`, passing the output to `sink` in pieces.
 /// Returns the number of bytes produced.
+#[cfg(feature = "ktest")]
 pub fn gunzip(src: &[u8], sink: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<u64, Error> {
+    member(src, sink).map(|(size, _)| size)
+}
+
+/// Also return the input offset following this member's checked trailer.
+pub fn member(
+    src: &[u8],
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(u64, usize), Error> {
     const FEXTRA: u8 = 4;
     const FNAME: u8 = 8;
     const FCOMMENT: u8 = 16;
@@ -383,7 +409,80 @@ pub fn gunzip(src: &[u8], sink: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> R
     if size != out.total as u32 {
         return Err("length mismatch");
     }
-    Ok(out.total)
+    Ok((out.total, t + 8))
+}
+
+/// Sefar gzip extra field from scripts/pack-demand.py. Only a single
+/// basename is allowed, and no bytes are inflated to answer a stat.
+pub fn program_header(src: &[u8]) -> Result<(&str, usize, usize), Error> {
+    let bad = "invalid deferred program";
+    if src.len() < 25 || !src.starts_with(&[31, 139, 8, 6]) || &src[12..14] != b"SF" {
+        return Err(bad);
+    }
+    let extra = u16::from_le_bytes([src[10], src[11]]) as usize;
+    let end = 12 + extra;
+    if !(13..=76).contains(&extra)
+        || end + 2 > src.len()
+        || u16::from_le_bytes([src[14], src[15]]) as usize + 4 != extra
+        || crc32(0, &src[..end]) as u16 != u16::from_le_bytes([src[end], src[end + 1]])
+    {
+        return Err(bad);
+    }
+    let body = u32::from_le_bytes(src[16..20].try_into().unwrap()) as usize;
+    let size = u32::from_le_bytes(src[20..24].try_into().unwrap()) as usize;
+    let len = body.checked_add(end + 2).ok_or(bad)?;
+    if !(1..=512 << 20).contains(&size)
+        || body < 10
+        || len > src.len()
+        || src[len - 4..len] != (size as u32).to_le_bytes()
+    {
+        return Err(bad);
+    }
+    let name = &src[24..end];
+    if !name
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_'))
+    {
+        return Err(bad);
+    }
+    Ok((core::str::from_utf8(name).map_err(|_| bad)?, size, len))
+}
+
+pub const UNIT: usize = 128 * 1024;
+
+/// A packed program: its name, its size when unpacked, its members in order,
+/// and how many bytes of the source they take.
+pub type ProgramParts<'a> = (&'a str, usize, Vec<&'a [u8]>, usize);
+
+/// Consume one ordinary SF member or a complete ordered browser group.
+/// Never trust a member's length until both header and ISIZE agree.
+pub fn program_parts(src: &[u8]) -> Result<ProgramParts<'_>, Error> {
+    let (name, size, len) = program_header(src)?;
+    let bad = "invalid program group";
+    let Some(tag) = name.strip_prefix("sefar-browser__pg_") else {
+        if size < 4 {
+            return Err(bad);
+        }
+        return Ok((name, size, alloc::vec![&src[..len]], len));
+    };
+    let (_, total) = tag.split_once('_').ok_or(bad)?;
+    let total = usize::from_str_radix(total, 16).map_err(|_| bad)?;
+    if !(UNIT + 1..=512 << 20).contains(&total) {
+        return Err(bad);
+    }
+    let mut parts = Vec::new();
+    let mut used = 0;
+    for i in 0..total.div_ceil(UNIT) {
+        let (label, n, span) = program_header(&src[used..])?;
+        if label != alloc::format!("sefar-browser__pg_{i:08x}_{total:08x}")
+            || n != UNIT.min(total - i * UNIT)
+        {
+            return Err(bad);
+        }
+        parts.push(&src[used..used + span]);
+        used += span;
+    }
+    Ok(("sefar-browser", total, parts, used))
 }
 
 /// CRC-32 (IEEE, as gzip uses) lookup table, computed at compile time.
@@ -410,7 +509,34 @@ const CRC_TABLE: [u32; 256] = {
 /// CRC-32 (IEEE, as gzip uses), continuing from `crc`.
 pub fn crc32(crc: u32, data: &[u8]) -> u32 {
     let mut c = !crc;
-    for &b in data {
+    // Consume eight bytes per iteration, avoiding a serial lookup per byte.
+    static SLICES: [[u32; 256]; 8] = {
+        let mut tables = [CRC_TABLE; 8];
+        let mut n = 1;
+        while n < 8 {
+            let mut i = 0;
+            while i < 256 {
+                let v = tables[n - 1][i];
+                tables[n][i] = CRC_TABLE[(v & 255) as usize] ^ (v >> 8);
+                i += 1;
+            }
+            n += 1;
+        }
+        tables
+    };
+    let (blocks, rest) = data.as_chunks::<8>();
+    for b in blocks {
+        let x = (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) ^ c).to_le_bytes();
+        c = SLICES[7][x[0] as usize]
+            ^ SLICES[6][x[1] as usize]
+            ^ SLICES[5][x[2] as usize]
+            ^ SLICES[4][x[3] as usize]
+            ^ SLICES[3][b[4] as usize]
+            ^ SLICES[2][b[5] as usize]
+            ^ SLICES[1][b[6] as usize]
+            ^ SLICES[0][b[7] as usize];
+    }
+    for &b in rest {
         c = CRC_TABLE[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
     }
     !c

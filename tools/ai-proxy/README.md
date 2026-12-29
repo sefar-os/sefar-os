@@ -2,14 +2,15 @@
 
 Connects the Sefar OS assistant (`/bin/ai`) to a language model. It runs on a machine you trust (your Mac, or a server on your network), keeps the provider's API key, and answers the assistant in the planner protocol of [`docs/ai.md`](../../docs/ai.md). Sefar OS never sees the key, and every step the model proposes still goes through the Permission Gateway, your approval and the kernel sandbox.
 
-Two providers:
+Three providers:
 
 | Provider | Model | Needs | Key |
 |---|---|---|---|
 | `deepseek` (default) | `deepseek-flash`, JSON output | Python 3 only | `DEEPSEEK_API_KEY` (platform.deepseek.com) |
 | `claude` | `claude-opus-5-5`, structured output | `pip install anthropic` | `ANTHROPIC_API_KEY` (console.anthropic.com) |
+| `local` | the one named with `--model` | [Ollama](https://ollama.com) on this machine | none |
 
-Requests go to the provider you choose (DeepSeek's servers, or Anthropic's), under that provider's terms.
+Requests go to the provider you choose (DeepSeek's servers, or Anthropic's; `local` sends nothing out), under that provider's terms.
 
 ## Run (DeepSeek)
 Put the key in the proxy's environment only, never in Sefar OS or in the repository:
@@ -27,6 +28,12 @@ tools/ai-proxy/.venv/bin/pip install anthropic
 export ANTHROPIC_API_KEY=...
 tools/ai-proxy/.venv/bin/python tools/ai-proxy/ai_proxy.py --provider claude
 ```
+
+## Run (a model on this machine)
+```
+python3 tools/ai-proxy/ai_proxy.py --provider local --model qwen3:4b
+```
+The request goes to Ollama on `127.0.0.1` and never leaves the machine.
 
 ## Point Sefar OS at it
 When it starts, the proxy prints its token: a random password it made on the first run and keeps in `tools/ai-proxy/token` (or set your own with `SEFAR_AI_TOKEN` or `--token`). Requests without it are refused, so other machines on your network cannot use your API key. In `/disk/system.cfg` (on the save partition), put the proxy machine's address and the token:

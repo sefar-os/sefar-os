@@ -490,7 +490,11 @@ pub fn write_file(fs: &Arc<Fat>, path: &str, data: &[u8]) -> KResult<()> {
     for chunk in data.chunks(64 * 1024) {
         let mut done = 0;
         while done < chunk.len() {
-            done += f.write(&chunk[done..])?;
+            let n = f.write(&chunk[done..])?;
+            if n == 0 {
+                return Err(Errno::Io);
+            }
+            done += n;
         }
     }
     Ok(())

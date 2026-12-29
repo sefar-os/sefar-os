@@ -7,12 +7,14 @@
 //! The engine runs in its ring mode, like the blitter, and without a
 //! context image (volume 6, "Ring Buffer Scheduling"). So nothing it was
 //! told before counts: every job sets every state that a volume gives no
-//! other way to switch off. Commands: volume 2a. Structures: 2d. Pixel
-//! program: volume 7, "Instruction Formats" and "Render Target Write".
+//! other way to switch off. If it does not draw so, it is started anew and
+//! given a place for such an image, which is never read. Commands: volume
+//! 2a. Structures: 2d. Pixel program: volume 7, "Instruction Formats" and
+//! "Render Target Write".
 use super::{
     super::{Done, Io, Rect, wait},
-    CTL, DOMAINS, DRAW, Engine, FENCE, GFX_MODE, GUARD, OTHER_MODES, STATE, Surface, TARGET, awake,
-    corner, off, own, run, set,
+    CONTEXT, CONTEXT_PAGES, CTL, DOMAINS, DRAW, Engine, FENCE, GFX_MODE, GUARD, OTHER_MODES, Ring,
+    STATE, Surface, TARGET, awake, corner, lap, off, own, run, set,
 };
 
 /// Ways of the engine's cache: bits 7:1 for vertices, 31:25 for the rest.
@@ -32,10 +34,59 @@ const ASK_RESET: u32 = 0xd0;
 const RESET_US: u64 = 5000;
 
 /// Words of the fence page: the job's number, and one nobody reads.
-const DONE: usize = DRAW.fence;
+pub(super) const DONE: usize = DRAW.fence;
 const NOBODY: usize = 40;
 
-const RED: u32 = 0xffff_0000;
+pub(super) const RED: u32 = 0xffff_0000;
+
+/// Volume 16, 0838: these bits are the software's to set, or messages in
+/// the card can hang. Bit 31 locks them.
+const MESSAGES: u32 = 0xd00;
+const MESSAGE_FIXES: u32 = 7 << 1;
+/// Volume 16, 0556: with bit 6 clear a depth test can hang the engine
+/// ("Cache Mode Register 1", whose upper half says which bits are meant).
+const DEPTH_UNITS: u32 = 0x7004;
+const IN_FOURS: u32 = 1 << 6;
+/// Volume 16, 0550, for early steppings only: read, not changed.
+const PIXEL_PATHS: u32 = 0x7300;
+/// Where the engine keeps its state ("CCID", "CXT_SIZE").
+pub(super) const CONTEXT_AT: u32 = 0x180;
+const CONTEXT_SIZE: u32 = 0x1a8;
+
+/// MI_SET_CONTEXT: keep the state here from now on and read nothing back.
+/// No switch to another list around it, and one empty command after it.
+const SET_CONTEXT: [u32; 6] = [
+    0x0400_0000,
+    0x0c00_0000,
+    (super::OWN + CONTEXT as u32 * super::PAGE) | 1 << 8 | 1,
+    0,
+    0x0400_0001,
+    0,
+];
+
+// PIPE_CONTROL: wait for what ran before; write one value to graphics
+// space.
+pub(super) const PIPE_CONTROL: u32 = 0x7a00_0004;
+pub(super) const STALL: u32 = 1 << 20;
+pub(super) const WRITE: u32 = 1 << 24 | 1 << 14;
+/// Depth, data and picture caches go out to memory.
+pub(super) const OUT: u32 = 1 << 12 | 1 << 5 | 1;
+/// Addresses, program, textures, vertices, constants and state are read
+/// anew.
+const ANEW: u32 = 1 << 18 | 1 << 11 | 1 << 10 | 1 << 4 | 1 << 3 | 1 << 2;
+
+pub(super) fn fence(word: usize) -> u32 {
+    own(FENCE) + word as u32 * 4
+}
+/// Everything before it is done, and nothing is remembered. An empty one
+/// must come before vertices are forgotten (volume 16, 0689).
+pub(super) fn all_anew() -> [u32; 18] {
+    let mut words = [0; 18];
+    words[..2].copy_from_slice(&[PIPE_CONTROL, STALL | OUT]);
+    words[6] = PIPE_CONTROL;
+    words[12..15].copy_from_slice(&[PIPE_CONTROL, STALL | WRITE | ANEW, fence(NOBODY)]);
+    words
+}
 
 // Offsets in the state page. The first 64 bytes stay zero (no blend
 // constant, no alpha test).
@@ -55,7 +106,7 @@ const RECTANGLES: u32 = 15;
 
 /// What is drawn: a blended rectangle, or the plain test triangle.
 #[derive(Clone, Copy)]
-enum Shape {
+pub(super) enum Shape {
     Tint(Surface, Rect),
     Triangle(Surface),
 }
@@ -71,7 +122,7 @@ impl Engine {
         let done = self.job(io, |e, io| {
             io.flush(0, scene.pitch, r);
             // A failure of this engine is not one of the blitter.
-            e.draws = e.draw(io, Shape::Tint(scene, r), color);
+            e.draws = e.draw(io, DRAW, &[], Shape::Tint(scene, r), color);
             io.flush(0, scene.pitch, r);
             e.copies_go_on(io)
         });
@@ -84,11 +135,50 @@ impl Engine {
     pub(super) fn try_drawing(&mut self, io: &mut impl Io) -> Done {
         let mut asked = self.domains;
         let done = awake(io, &mut asked, |io| {
-            self.draws = self.prepare(io).and_then(|()| self.test_draw(io));
+            self.draws = self.prepare(io).and_then(|()| self.first_drawings(io));
             self.copies_go_on(io)
         });
         self.domains = asked;
+        if let Err(why) = done {
+            io.mark(format_args!("copies do NOT go on after drawing: {why}"));
+        }
         done
+    }
+
+    /// As the volumes describe it, then with a place for its state.
+    fn first_drawings(&mut self, io: &mut impl Io) -> Done {
+        let mut done = Ok(());
+        for (context, how) in [(false, "alone"), (true, "with a place for its state")] {
+            if context {
+                self.place_for_state(io)?;
+            }
+            io.mark(format_args!("the render engine {how}: it starts now"));
+            done = self.list(io, DRAW, &[]).and_then(|()| {
+                io.mark(format_args!("it runs commands; now it draws"));
+                self.test_draw(io)
+            });
+            io.mark(format_args!(
+                "the render engine {how}: {}",
+                done.err().unwrap_or("draws right")
+            ));
+            if done.is_ok() {
+                break;
+            }
+        }
+        done
+    }
+
+    /// Started anew, and from now on with a place for its state.
+    pub(super) fn place_for_state(&mut self, io: &mut impl Io) -> Done {
+        reset(io);
+        off(io, DRAW)?;
+        for page in CONTEXT..CONTEXT + CONTEXT_PAGES {
+            (0..1024).for_each(|w| io.store(page, w, 0));
+            io.publish(page, 1024);
+        }
+        self.context = true;
+        self.ahead = self.resting();
+        Ok(())
     }
 
     /// After a failure of the render engine: does the blitter still copy?
@@ -103,6 +193,16 @@ impl Engine {
         if io.reg(DOMAINS[1].1) & 1 == 0 {
             return Err("the render engine does not wake up");
         }
+        // Bit 0: the place counts.
+        if io.reg(DRAW.at(CONTEXT_AT)) & 1 != 0 || io.reg(DRAW.at(GFX_MODE)) & 1 << 9 != 0 {
+            // Left by a driver that died in the middle of a job.
+            io.say(format_args!(
+                "render engine: state kept at {:#x}, mode {:#x}: started anew",
+                io.reg(DRAW.at(CONTEXT_AT)),
+                io.reg(DRAW.at(GFX_MODE))
+            ));
+            reset(io);
+        }
         let mode = io.reg(DRAW.at(GFX_MODE));
         io.say(format_args!(
             "render engine: mode {:#x}, ring {:#x}, cache ways {:#x}, caching {:#x} {:#x}",
@@ -115,65 +215,107 @@ impl Engine {
         if mode & OTHER_MODES != 0 {
             return Err("the firmware left the render engine in another mode");
         }
-        off(io, DRAW)
+        off(io, DRAW)?;
+        let v = io.reg(MESSAGES);
+        io.say(format_args!(
+            "known faults: {:#x} is {:#x}, {:#x} is {:#x}, {:#x} is {:#x}; size of a state {:#x}",
+            MESSAGES,
+            v,
+            PIXEL_PATHS,
+            io.reg(PIXEL_PATHS),
+            DEPTH_UNITS,
+            io.reg(DEPTH_UNITS),
+            io.reg(DRAW.at(CONTEXT_SIZE))
+        ));
+        if v & (1 << 31 | MESSAGE_FIXES) == 0 {
+            io.mark(format_args!("{MESSAGES:#x} gets its bits 1 to 3 now"));
+            io.write(MESSAGES, v | MESSAGE_FIXES);
+            io.mark(format_args!(
+                "{:#x} is {:#x} now",
+                MESSAGES,
+                io.reg(MESSAGES)
+            ));
+        }
+        Ok(())
     }
 
-    fn draw(&mut self, io: &mut impl Io, shape: Shape, color: u32) -> Done {
-        if !wait(io, DOMAINS[1].1, 1, 1, 0) {
-            return Err("the render engine does not wake up");
+    /// Commands and nothing drawn: `words`, then the fence.
+    pub(super) fn list(&mut self, io: &mut impl Io, ring: Ring, words: &[u32]) -> Done {
+        self.serial(io)?;
+        let end = [
+            PIPE_CONTROL,
+            STALL | WRITE | OUT & !1,
+            fence(DONE),
+            0,
+            self.serial,
+            0,
+        ];
+        let mut n = 0;
+        for &w in self.before().iter().chain(words).chain(&end) {
+            io.store(ring.page, n, w);
+            n += 1;
         }
-        // They may be lost when the engine sleeps. It is idle and its cache
-        // was written back at the end of the job before.
-        if io.reg(CACHE_WAYS) & 0xfe == 0 {
-            set(io, CACHE_WAYS, HALF_AND_HALF)?;
+        if n % 2 != 0 {
+            io.store(ring.page, n, 0);
+            n += 1;
         }
-        let v = io.reg(MOCS);
-        set(io, MOCS, v & !3 | 1)?;
-        let v = io.reg(OWN_CACHE);
-        set(io, OWN_CACHE, v & !0x3f | 1 << 4)?;
-        self.serial = self.serial.checked_add(1).ok_or("too many jobs")?;
-        put_state(io, shape, color);
-        io.publish(STATE, 1024);
-        let words = put_commands(io, shape, self.serial);
-        let done = run(io, DRAW, words, self.serial);
+        self.run_drawing(io, ring, n)
+    }
+
+    /// What every job of this engine begins with.
+    pub(super) fn before(&self) -> &'static [u32] {
+        if self.context { &SET_CONTEXT } else { &[] }
+    }
+
+    fn run_drawing(&mut self, io: &mut impl Io, ring: Ring, words: usize) -> Done {
+        let mut at = io.now();
+        let done = run(io, ring, words, self.serial);
+        lap(io, &mut at, &mut self.worked);
         if done.is_err() {
             reset(io);
+        }
+        if self.context {
+            forget_place(io);
         }
         done
     }
 
-    fn test_draw(&mut self, io: &mut impl Io) -> Done {
-        let clean = |io: &mut _| {
-            for i in 0..1024 {
-                Io::store(io, TARGET, i, GUARD);
-            }
-            Io::publish(io, TARGET, 1024);
-        };
-        let page = Surface {
-            at: own(TARGET),
-            w: 32,
-            h: 32,
-            pitch: 128,
-        };
-        clean(io);
-        self.draw(io, Shape::Triangle(page), RED)?;
-        // Samples exactly on the diagonal may belong to either side.
-        self.judge(io, "triangle", |x, y, v| {
-            if x < 4 || y < 4 || x + y > 31 {
-                v == GUARD
-            } else {
-                v == RED || (x + y == 31 && v == GUARD)
-            }
-        })?;
-        clean(io);
+    /// `tables`: commands that go in front.
+    pub(super) fn draw(
+        &mut self,
+        io: &mut impl Io,
+        ring: Ring,
+        tables: &[u32],
+        shape: Shape,
+        color: u32,
+    ) -> Done {
+        self.serial(io)?;
+        put_state(io, shape, color);
+        io.publish(STATE, 1024);
+        let words = put_commands(io, [self.before(), tables], shape, self.serial);
+        self.run_drawing(io, ring, words)
+    }
+
+    /// The number of the next job, which may begin.
+    fn serial(&mut self, io: &mut impl Io) -> Done {
+        ready(io)?;
+        self.next().map(drop)
+    }
+
+    pub(super) fn test_draw(&mut self, io: &mut impl Io) -> Done {
+        let page = TEST_PAGE;
+        clean(io, TARGET);
+        self.draw(io, DRAW, &[], Shape::Triangle(page), RED)?;
+        self.judge(io, TARGET, "triangle", |x, y, v| triangle(x, y, v, RED))?;
+        clean(io, TARGET);
         let r = Rect {
             x: 4,
             y: 4,
             w: 24,
             h: 24,
         };
-        self.draw(io, Shape::Tint(page, r), 0x8000_00ff)?;
-        self.judge(io, "blending", |x, y, v| {
+        self.draw(io, DRAW, &[], Shape::Tint(page, r), 0x8000_00ff)?;
+        self.judge(io, TARGET, "blending", |x, y, v| {
             let near = |shift: u32| {
                 let blue = if shift == 0 { 255 * 128 } else { 0 };
                 let want = (((GUARD >> shift) & 255) * 127 + blue) / 255;
@@ -190,8 +332,14 @@ impl Engine {
     /// Compare the test page with what it should be. A failure is written
     /// down so that nothing drawn, a wrong colour, a wrong place and wrong
     /// line lengths can be told apart from a photo of the log.
-    fn judge(&self, io: &impl Io, name: &str, good: impl Fn(usize, usize, u32) -> bool) -> Done {
-        let at = |x: usize, y: usize| io.load(TARGET, y * 32 + x);
+    pub(super) fn judge(
+        &self,
+        io: &impl Io,
+        page: usize,
+        name: &str,
+        good: impl Fn(usize, usize, u32) -> bool,
+    ) -> Done {
+        let at = |x: usize, y: usize| io.load(page, y * 32 + x);
         let all = || (0..1024).map(|i| (i % 32, i / 32));
         let wrong = all().filter(|&(x, y)| !good(x, y, at(x, y))).count();
         if wrong == 0 {
@@ -228,15 +376,66 @@ impl Engine {
         }
         Err(match name {
             "triangle" => "the triangle test has wrong pixels",
-            _ => "the blending test has wrong pixels",
+            "blending" => "the blending test has wrong pixels",
+            _ => "a program's drawing is not in its own memory",
         })
     }
 }
 
-/// The render engine did not come to its end: start it anew, so that it
-/// holds nothing the blitter or the display waits for. It is not used again
-/// before the driver's next start.
-fn reset(io: &mut impl Io) {
+/// What must be right before any job of this engine. It is awake.
+pub(super) fn ready(io: &mut impl Io) -> Done {
+    if !wait(io, DOMAINS[1].1, 1, 1, 0) {
+        return Err("the render engine does not wake up");
+    }
+    // They may be lost when the engine sleeps or was started anew. It is
+    // idle and its cache was written back at the end of the job before.
+    if io.reg(CACHE_WAYS) & 0xfe == 0 {
+        set(io, CACHE_WAYS, HALF_AND_HALF)?;
+    }
+    let v = io.reg(MOCS);
+    set(io, MOCS, v & !3 | 1)?;
+    let v = io.reg(OWN_CACHE);
+    set(io, OWN_CACHE, v & !0x3f | 1 << 4)?;
+    if io.reg(DEPTH_UNITS) & IN_FOURS == 0 {
+        io.write(DEPTH_UNITS, IN_FOURS << 16 | IN_FOURS);
+        if io.reg(DEPTH_UNITS) & IN_FOURS == 0 {
+            return Err("the depth test's fix does not hold");
+        }
+    }
+    Ok(())
+}
+
+/// Nothing of the engine's state is kept once a job is over: the pages end
+/// with this driver. The engine is idle, as writing this asks for.
+pub(super) fn forget_place(io: &mut impl Io) {
+    io.write(DRAW.at(CONTEXT_AT), 0);
+}
+
+/// The page of the tests, seen as a picture.
+pub(super) const TEST_PAGE: Surface = Surface {
+    at: super::OWN + TARGET as u32 * super::PAGE,
+    w: 32,
+    h: 32,
+    pitch: 128,
+};
+pub(super) fn clean(io: &mut impl Io, page: usize) {
+    (0..1024).for_each(|i| io.store(page, i, GUARD));
+    io.publish(page, 1024);
+}
+/// The test triangle in `color`. Samples exactly on the diagonal may belong
+/// to either side.
+pub(super) fn triangle(x: usize, y: usize, v: u32, color: u32) -> bool {
+    if x < 4 || y < 4 || x + y > 31 {
+        v == GUARD
+    } else {
+        v == color || (x + y == 31 && v == GUARD)
+    }
+}
+
+/// The render engine did not come to its end, or not to the right one:
+/// start it anew, so that it holds nothing the blitter or the display waits
+/// for. It must pass its tests again before it is used.
+pub(super) fn reset(io: &mut impl Io) {
     io.write(DRAW.at(ASK_RESET), 1 << 16 | 1);
     if !wait(io, DRAW.at(ASK_RESET), 2, 2, RESET_US) {
         io.write(DRAW.at(ASK_RESET), 1 << 16);
@@ -252,12 +451,15 @@ fn reset(io: &mut impl Io) {
 }
 
 /// `mov(16) rN:f value:f` for a direct, aligned register and an immediate.
-fn mov(to: u32, value: f32) -> [u32; 4] {
+pub(super) fn mov(to: u32, value: f32) -> [u32; 4] {
     const EXEC_16: u32 = 4 << 21;
     // Destination: general register, float, stride 1. Source: immediate
     // (3), float (7).
     const KINDS: u32 = 1 << 29 | 7 << 11 | 3 << 9 | 7 << 5 | 1 << 3;
-    [EXEC_16 | 0x01, KINDS | to << 21, 0, value.to_bits()]
+    // The second source is not there, and must be of the first one's kind
+    // all the same (volume 7, "Non-present Operands").
+    const NO_OTHER: u32 = 7 << 27;
+    [EXEC_16 | 0x01, KINDS | to << 21, NO_OTHER, value.to_bits()]
 }
 
 /// `sendc(16) null rN`: the 16 pixels in eight registers from `from` to
@@ -348,7 +550,7 @@ const REST: u32 = 0x13;
 /// Write Disable Alpha.
 const KEEP_TOP: u32 = 1 << 3;
 
-fn put_commands(io: &mut impl Io, shape: Shape, serial: u32) -> usize {
+fn put_commands(io: &mut impl Io, before: [&[u32]; 2], shape: Shape, serial: u32) -> usize {
     let mut n = 0;
     let mut emit = |data: &[u32]| {
         for &v in data {
@@ -358,22 +560,10 @@ fn put_commands(io: &mut impl Io, shape: Shape, serial: u32) -> usize {
         n
     };
     let state = own(STATE);
-    let fence = |word: usize| own(FENCE) + word as u32 * 4;
-
-    // PIPE_CONTROL: wait for what ran before; write one value to graphics
-    // space.
-    const STALL: u32 = 1 << 20;
-    const WRITE: u32 = 1 << 24 | 1 << 14;
-    /// Depth, data and picture caches go out to memory.
-    const OUT: u32 = 1 << 12 | 1 << 5 | 1;
-    /// Addresses, program, textures, vertices, constants and state are
-    /// read anew.
-    const ANEW: u32 = 1 << 18 | 1 << 11 | 1 << 10 | 1 << 4 | 1 << 3 | 1 << 2;
-    const PIPE_CONTROL: u32 = 0x7a00_0004;
-    emit(&[PIPE_CONTROL, STALL | OUT, 0, 0, 0, 0]);
-    // An empty one must come before vertices are forgotten.
-    emit(&[PIPE_CONTROL, 0, 0, 0, 0, 0]);
-    emit(&[PIPE_CONTROL, STALL | WRITE | ANEW, fence(NOBODY), 0, 0, 0]);
+    for words in before {
+        emit(words);
+    }
+    emit(&all_anew());
     emit(&[0x6904_0300]); // the 3D pipeline
     // One page for everything, at the same place, and no other bases.
     let (at, page) = (state | 1, 1 << 12 | 1);
@@ -433,7 +623,8 @@ fn put_commands(io: &mut impl Io, shape: Shape, serial: u32) -> usize {
     ] {
         set(op, &[0; 10][..len]);
     }
-    set(0x12, &[0, 1 << 9, 0]); // nor division by w
+    // Nor division by w; then all has to be let through ("3DSTATE_CLIP").
+    set(0x12, &[0, 1 << 9 | 4 << 13, 0]);
     // Corners: a header of zeros, the position, and the position again as
     // the one attribute that must be read.
     let corners = state + CORNERS as u32;
@@ -485,7 +676,8 @@ fn put_commands(io: &mut impl Io, shape: Shape, serial: u32) -> usize {
     set(0x4e, &[0; 3]);
     set(0x52, &[0; 4]);
     set(0x4c, &[0]);
-    // Pixels: 16 at once, one picture, blended or not.
+    // Pixels: 16 at once, one picture, blended or not. Where they lie comes
+    // along: with its header alone a program may hang (volume 16, 0877).
     set(0x14, &[1 << 11]);
     set(
         0x20,

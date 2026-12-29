@@ -417,7 +417,7 @@ impl Ui {
     }
 
     /// Files windows that show what a job changed read it again.
-    fn refresh_files(&mut self, dest: &str, sources: &[String]) {
+    pub fn refresh_files(&mut self, dest: &str, sources: &[String]) {
         self.as_person();
         for w in &mut self.wins {
             if let App::Files(f) = &mut w.app

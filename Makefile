@@ -213,6 +213,9 @@ test-host:
 	cd boot/sefar-boot && cargo test --quiet --lib --target $$(rustc -vV | sed -n 's/^host: //p')
 	# The system's update file: its signature, its files, the two versions' menu.
 	cd crates/system-update && cargo test --quiet
+	# The spreadsheet's cells, formulas and files; the formulas' answers are
+	# compared with those of another program (tests/known.txt).
+	cd apps/sheet/core && cargo test --release --quiet
 	# The calculator's arithmetic, on this computer (it uses only `core`).
 	rustc --edition 2024 --test examples/calculator/src/decimal.rs -o $(BUILD)/calculator-decimal-test
 	$(BUILD)/calculator-decimal-test --quiet
@@ -270,6 +273,12 @@ test: test-host
 	python3 -I scripts/test-app-desktop.py $(BUILD)/app-desktop.iso examples/calculator/out/calculator.sr
 	# The basic apps on the same ISO: sizes, saving, clipboard, screenshots, icons.
 	python3 -I scripts/test-basic-apps.py $(BUILD)/app-desktop.iso light en
+	# The spreadsheet on the same ISO: typed, saved, opened again, a file of
+	# LibreOffice changed (sheet-foreign.py makes it, where there is one); and
+	# the power that goes while a file is saved.
+	$(SSDK) package --offline --key $(BUILD)/notice.key apps/sheet > /dev/null
+	python3 -I scripts/test-sheet.py $(BUILD)/app-desktop.iso apps/sheet/out/sheet.sr light ar
+	python3 -I scripts/test-save-power.py $(BUILD)/app-desktop.iso apps/sheet/out/sheet.sr
 	# Settings > Display on the same ISO: modes, Keep, back after 15 s.
 	python3 -I scripts/test-display.py $(BUILD)/app-desktop.iso
 	# The sound panel and Settings > Sound on the same ISO, by mouse; heard in a WAV.
@@ -347,6 +356,7 @@ lint: syskey
 	cd crates/tls && cargo fmt --check && cargo clippy --all-targets -- -D warnings
 	cd crates/wifi && cargo fmt --check && cargo clippy --all-targets -- -D warnings
 	cd crates/manifest && cargo fmt --check && cargo clippy --all-targets -- -D warnings
+	cd apps/sheet/core && cargo fmt --check && cargo clippy --release --all-targets -- -D warnings
 	cd crates/sefar-icon && cargo fmt --check && cargo clippy --all-targets -- -D warnings
 	cd crates/boot-info && cargo fmt --check && cargo clippy -- -D warnings
 	cd crates/system-update && cargo fmt --check && cargo clippy --all-targets -- -D warnings

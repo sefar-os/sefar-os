@@ -24,7 +24,8 @@ pub use field::{Field, FieldInk};
 pub use shapes::{blend, isqrt, rr_cover};
 pub use signs::Sign;
 pub use text::{
-    Style, breaks, caret_at, caret_x, fit, is_rtl, line_height, spans, width as label_width,
+    Style, breaks, caret_at, caret_x, fit, is_rtl, line_height, reading_font, spans,
+    width as label_width,
 };
 
 // The kernel's console font (Spleen 8x16, third_party/spleen), copied so

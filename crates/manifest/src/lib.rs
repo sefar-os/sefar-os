@@ -58,6 +58,11 @@ pub struct Manifest<'a> {
     /// A display driver's cards, `vendor:device` (the first `n_devices`).
     pub devices: [(u16, u16); MAX_DEVICES],
     pub n_devices: usize,
+    /// The kinds of file the app works on, by extension, in lower case
+    /// (the first `n_opens`). The system starts such an app isolated, and
+    /// hands it the files the person opens (`sefar_sdk::App::given`).
+    pub opens: [&'a str; MAX_OPENS],
+    pub n_opens: usize,
 }
 
 /// What a `.sr` file holds.
@@ -75,8 +80,17 @@ pub enum Kind {
 
 /// The most cards one driver names.
 pub const MAX_DEVICES: usize = 16;
+/// The most kinds of file one app opens.
+pub const MAX_OPENS: usize = 8;
+/// The kinds that are the system's own: apps and system updates.
+const NOT_OPENED: [&str; 3] = ["sr", "miux", "update"];
 
-impl Manifest<'_> {
+impl<'a> Manifest<'a> {
+    /// The kinds of file the app works on.
+    pub fn opens(&self) -> &[&'a str] {
+        &self.opens[..self.n_opens]
+    }
+
     /// The cards a driver names.
     pub fn devices(&self) -> &[(u16, u16)] {
         &self.devices[..self.n_devices]
@@ -127,6 +141,11 @@ pub enum Problem {
     BadDevice,
     /// A display driver without `devices`, or an app with them.
     DevicesKind,
+    /// An extension is not 1 to 8 lower-case letters and digits, is one of
+    /// the system's own, or there are too many.
+    BadExtension,
+    /// Only an app opens files.
+    OpensKind,
 }
 
 impl fmt::Display for Error<'_> {
@@ -143,7 +162,7 @@ impl fmt::Display for Error<'_> {
             Problem::UnknownKey => write!(
                 f,
                 "unknown key \"{t}\" (known: id, name, name_ar, version, developer, permissions, \
-                 kind, devices)"
+                 kind, devices, opens)"
             ),
             Problem::Repeated => write!(f, "\"{t}\" is given twice"),
             Problem::NotText => write!(
@@ -176,12 +195,18 @@ impl fmt::Display for Error<'_> {
                 f,
                 "a display driver needs devices = [\"vendor:device\", ...]; an app has none"
             ),
+            Problem::BadExtension => write!(
+                f,
+                "extension \"{t}\" should be 1 to 8 lower-case letters and digits, like \"csv\" \
+                 (at most {MAX_OPENS}; not sr, miux or update)"
+            ),
+            Problem::OpensKind => write!(f, "only an app has opens"),
         }
     }
 }
 
 /// The keys of `[app]`, in the order of `Manifest`'s fields.
-const KEYS: [&str; 8] = [
+const KEYS: [&str; 9] = [
     "id",
     "name",
     "name_ar",
@@ -190,13 +215,14 @@ const KEYS: [&str; 8] = [
     "permissions",
     "kind",
     "devices",
+    "opens",
 ];
 
 /// Read `sefar.toml` and check every value.
 pub fn parse(text: &str) -> Result<Manifest<'_>, Error<'_>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut seen_app = false;
-    let mut values: [Option<(usize, &str)>; 8] = [None; 8];
+    let mut values: [Option<(usize, &str)>; KEYS.len()] = [None; KEYS.len()];
     for (i, raw) in text.lines().enumerate() {
         let n = i + 1;
         let err = |problem, text| Error {
@@ -375,6 +401,28 @@ pub fn parse(text: &str) -> Result<Manifest<'_>, Error<'_>> {
             text: "devices",
         });
     }
+    let mut opens = [""; MAX_OPENS];
+    let mut n_opens = 0;
+    if let Some((n, v)) = values[8] {
+        let err = |problem, text| Error {
+            line: n,
+            problem,
+            text,
+        };
+        let list = v.strip_prefix('[').and_then(|v| v.strip_suffix(']'));
+        let list = list.ok_or(err(Problem::NotList, "opens"))?;
+        for item in list.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+            let e = quoted(item).ok_or(err(Problem::NotList, "opens"))?;
+            if !valid_extension(e) || n_opens == MAX_OPENS {
+                return Err(err(Problem::BadExtension, e));
+            }
+            opens[n_opens] = e;
+            n_opens += 1;
+        }
+        if kind != Kind::App {
+            return Err(err(Problem::OpensKind, "opens"));
+        }
+    }
     Ok(Manifest {
         id,
         name,
@@ -384,7 +432,17 @@ pub fn parse(text: &str) -> Result<Manifest<'_>, Error<'_>> {
         kind,
         devices,
         n_devices,
+        opens,
+        n_opens,
     })
+}
+
+/// Is `e` the end of a file's name that an app may say it opens?
+pub fn valid_extension(e: &str) -> bool {
+    (1..=8).contains(&e.len())
+        && e.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && !NOT_OPENED.contains(&e)
 }
 
 /// `"1234:1111"`: vendor and device, four hexadecimal digits each.

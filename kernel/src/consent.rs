@@ -170,11 +170,13 @@ pub fn any_net_permit(uid: u32) -> bool {
 /// May `p` send to or connect to `ip:port`? With the network capability,
 /// anywhere; otherwise only to an address an unexpired permit names.
 pub fn check_dest(p: &Process, ip: u32, port: u16) -> KResult<()> {
-    let (caps, uid) = {
+    let (caps, uid, agent_permits) = {
         let s = p.sandbox.lock();
-        (s.caps, s.uid)
+        (s.caps, s.uid, s.read_roots.is_none())
     };
-    if caps & crate::process::cap::NET != 0 || permitted(uid, |k| *k == PermitKind::Net(ip, port)) {
+    if caps & crate::process::cap::NET != 0
+        || (agent_permits && permitted(uid, |k| *k == PermitKind::Net(ip, port)))
+    {
         Ok(())
     } else {
         Err(Errno::Acces)

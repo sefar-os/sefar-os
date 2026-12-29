@@ -25,6 +25,7 @@
 #include "base/scoped_native_library.h"
 #include "ui/ozone/platform/sefar/sefar_appearance.h"
 #include "ui/ozone/platform/sefar/sefar_desktop.h"
+#include "ui/ozone/platform/sefar/sefar_frames.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
@@ -114,6 +115,8 @@ constexpr char kInterface[] = "file:///bin/sefar-ui/index.html?native=1";
 constexpr size_t kMaxTabs = 64;
 // Where the scripts for saved passwords run, apart from the page's own.
 constexpr int32_t kPasswordWorld = content::ISOLATED_WORLD_ID_CONTENT_END + 3;
+// The same for what the graphics page is told.
+constexpr int32_t kMeterWorld = kPasswordWorld + 1;
 
 // This port runs Viz in-process. Asking Ozone for EGL without a provider
 // can terminate the whole browser before the first window is presented.
@@ -524,11 +527,34 @@ class Tab : public content::WebContentsObserver,
         if (handle->ShouldUpdateHistory())
           host_->TabVisited(this);
       }
+      // Our own page about the graphics card, and no other.
+      if (contents_->GetLastCommittedURL() == GURL(kGpuPage))
+        meter_timer_.Start(FROM_HERE, base::Seconds(1), this, &Tab::ReadMeter);
+      else
+        meter_timer_.Stop();
       host_->TabChanged(this);
     }
   }
 
  private:
+  void ReadMeter() {
+    ui::sefar::AskMeter(
+        base::BindOnce(&Tab::ShowMeter, weak_tab_.GetWeakPtr()));
+  }
+  void ShowMeter(const std::string& lines) {
+    // The person may have gone on meanwhile.
+    auto* frame = contents_->GetPrimaryMainFrame();
+    const auto text = base::WriteJson(base::Value(lines));
+    if (!text || frame->IsErrorDocument() ||
+        frame->GetLastCommittedURL() != GURL(kGpuPage))
+      return;
+    // gpu.js puts it into words. A quoted string, so nothing in it runs.
+    frame->ExecuteJavaScriptInIsolatedWorld(
+        base::UTF8ToUTF16("document.getElementById('card').dataset.lines=" +
+                          *text),
+        base::DoNothing(), kMeterWorld);
+  }
+
   void Block(const GURL& url) {
     if (!IsOpenable(url))
       return;
@@ -685,6 +711,7 @@ class Tab : public content::WebContentsObserver,
   std::optional<sefar_browser::Login> offer_;
   int login_looks_ = 0;
   base::RepeatingTimer login_timer_;
+  base::RepeatingTimer meter_timer_;
   std::unique_ptr<WebContents> contents_;
   std::unique_ptr<sefar_browser::PdfView> pdf_;
   base::WeakPtrFactory<Tab> weak_tab_{this};
