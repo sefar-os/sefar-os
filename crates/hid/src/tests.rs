@@ -182,6 +182,17 @@ fn pad() -> Pad {
 }
 
 #[test]
+fn i2c_descriptor_length_and_fields() {
+    let d = hid_descriptor();
+    for n in 0..d.len() {
+        assert_eq!(HidDescriptor::parse(&d[..n]), Err(Error::BadDevice));
+    }
+    let parsed = HidDescriptor::parse(&d).unwrap();
+    assert_eq!((parsed.command_reg, parsed.data_reg), (5, 6));
+    assert_eq!((parsed.vendor, parsed.product), (0x06cb, 0xcde6));
+}
+
+#[test]
 fn i2c_hid_init_and_reports() {
     let mut bus = pad();
     let dev = Device::init(&mut bus, 0x0001).unwrap();
@@ -273,4 +284,17 @@ fn absolute_pointer() {
     assert_eq!(m.scale(&r, 1025, 769), (511, 768));
     // A relative mouse is not taken for an absolute one.
     assert!(!Mouse::find(&parse(BOOT_MOUSE).unwrap()).unwrap().absolute);
+}
+
+#[test]
+fn absolute_pointer_signed_coordinates() {
+    let mut m = Mouse::find(&parse(TABLET).unwrap()).unwrap();
+    m.x.logical_min = i32::MIN;
+    m.x.logical_max = i32::MAX;
+    let mut point = MouseReport::default();
+    assert_eq!(m.scale(&point, 1025, 769).0, 512);
+    point.dx = i32::MAX;
+    assert_eq!(m.scale(&point, 1025, 769).0, 1024);
+    point.dx = i32::MIN;
+    assert_eq!(m.scale(&point, 1025, 769).0, 0);
 }

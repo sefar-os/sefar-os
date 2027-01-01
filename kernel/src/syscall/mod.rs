@@ -225,7 +225,7 @@ pub extern "C" fn dispatch(f: &mut SyscallFrame) {
             _ => Err(Errno::Inval),
         },
         nr::SPAWN_WORKER => sys_spawn(&p, a, b, c, d, SpawnFiles::Worker(e, g)),
-        nr::WAIT => sys_wait(a, b, c),
+        nr::WAIT => sys_wait(&p, a, b, c),
         nr::STAT => sys_stat(&p, a, b, c),
         nr::READDIR => sys_readdir(&p, a, b, c, d),
         nr::PIPE => sys_pipe(&p, a),
@@ -285,11 +285,11 @@ pub extern "C" fn dispatch(f: &mut SyscallFrame) {
             crate::drivers::hda::write(&data).map(|n| n as u64)
         })(),
         nr::MIC => sys_mic(&p, a, b, c),
-        nr::PS => {
-            let t = sched::table();
+        nr::DISK_LIST if p.sandbox.lock().is_sandboxed() => Err(Errno::Perm),
+        nr::PS => session_ps(&p).and_then(|t| {
             let n = t.len().min(b as usize);
             copy_to_user(a, &t.as_bytes()[..n]).map(|_| n as u64)
-        }
+        }),
         nr::FB_ACQUIRE => p
             .sandbox
             .lock()
@@ -335,6 +335,7 @@ pub extern "C" fn dispatch(f: &mut SyscallFrame) {
         nr::CHMOD => sys_chmod(&p, a, b, c),
         nr::CHOWN => sys_chown(&p, a, b, c),
         nr::PERM => native_path(a, b, true)
+            .and_then(|path| p.sandbox.lock().check_read(&path).map(|_| path))
             .and_then(|path| perm::check(fs_uid(&p), &path, 0).map(|_| path))
             .and_then(|path| perm::info(&path))
             .and_then(|(u, m)| put_u64s(c, &[u as u64, m as u64]))
@@ -392,11 +393,11 @@ pub extern "C" fn dispatch(f: &mut SyscallFrame) {
         }
         nr::EJECT => copy_path(a, b).and_then(|path| fs::eject(&path)).map(|_| 0),
         nr::WIFI => crate::net::wifi::syscall(&p, a, b, c, d),
-        nr::PCI_LIST => {
-            let t = crate::pci::listing();
+        nr::PCI_LIST => (|| {
+            let t = pci_listing(&p)?;
             let n = t.len().min(b as usize);
             copy_to_user(a, &t.as_bytes()[..n]).map(|_| n as u64)
-        }
+        })(),
         nr::BATTERY => Ok(crate::power::STATE.load(core::sync::atomic::Ordering::SeqCst)),
         nr::UNDO_KEEP => u32::try_from(a)
             .map_err(|_| Errno::Inval)
@@ -449,10 +450,7 @@ pub extern "C" fn dispatch(f: &mut SyscallFrame) {
                 }
             }
         }
-        nr::CONSOLE_LEADER => {
-            process::CONSOLE_LEADER.store(p.pid, core::sync::atomic::Ordering::SeqCst);
-            Ok(0)
-        }
+        nr::CONSOLE_LEADER => process::claim_console(&p),
         // A socket needs the network capability, or a permit for some
         // address (each destination is then checked on connect / send).
         nr::SOCKET => {
@@ -620,6 +618,7 @@ pub(crate) fn mkdir_path(p: &Process, path: &str) -> KResult<u64> {
     p.sandbox.lock().check_write(path)?;
     perm::check_parent(fs_uid(p), path)?;
     crate::undo::note(p, path)?;
+    let _turn = MAKING.lock();
     fs::make_dir(path)?;
     perm::created(path, fs_uid(p), true);
     Ok(0)
@@ -629,6 +628,44 @@ pub(crate) fn mkdir_path(p: &Process, path: &str) -> KResult<u64> {
 /// one only if `follow`), so that every check sees the real path.
 fn native_path(addr: u64, len: u64, follow: bool) -> KResult<String> {
     fs::resolve(&copy_path(addr, len)?, follow)
+}
+
+/// Show an ordinary interactive user only their own processes.
+pub(crate) fn session_ps(p: &Process) -> KResult<String> {
+    let uid = {
+        let sb = p.sandbox.lock();
+        if !sb.session_access() {
+            return Err(Errno::Perm);
+        }
+        sb.uid
+    };
+    if uid == 0 {
+        return Ok(sched::table());
+    }
+    // Snapshot before taking the scheduler lock. Kernel threads and other
+    // accounts never appear in an ordinary user's ps output.
+    let visible = process::all()
+        .into_iter()
+        .filter(|q| q.sandbox.lock().uid == uid)
+        .map(|q| q.pid)
+        .collect::<alloc::collections::BTreeSet<_>>();
+    Ok(sched::table_for(|pid| {
+        pid.is_some_and(|v| visible.contains(&v))
+    }))
+}
+
+/// Signed drivers call first_display(). Limit their view to the device
+/// assigned at launch and release the sandbox lock before reading PCI.
+pub(crate) fn pci_listing(p: &Process) -> KResult<String> {
+    let only = {
+        let sb = p.sandbox.lock();
+        if !sb.session_access() || sb.driver_for.is_some() {
+            Some(sb.driver_for.ok_or(Errno::Perm)?)
+        } else {
+            None
+        }
+    };
+    Ok(crate::pci::listing(only))
 }
 
 pub(crate) fn uid(p: &Process) -> u32 {
@@ -645,9 +682,18 @@ fn sys_open(p: &Process, path: u64, len: u64, flags: u64) -> KResult<u64> {
     open_path(p, native_path(path, len, true)?, flags)
 }
 
+/// Held from the look whether a name exists until its new file has an owner:
+/// in between, the file would pass for root's, readable by everyone.
+static MAKING: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+
 /// Open `path` with Sefar OS `flags`, after the sandbox and permission
 /// checks (shared with the Linux `open`/`openat`).
 pub(crate) fn open_path(p: &Process, path: String, flags: u64) -> KResult<u64> {
+    open_or_make(p, path, flags, false)
+}
+
+/// `open_path`; `new`: the file must not be there yet (`O_EXCL`).
+pub(crate) fn open_or_make(p: &Process, path: String, flags: u64, new: bool) -> KResult<u64> {
     p.sandbox.lock().check_read(&path)?;
     use file::flags as fl;
     let writes = flags & (fl::WRITE | fl::CREATE | fl::TRUNCATE | fl::APPEND) != 0;
@@ -656,7 +702,12 @@ pub(crate) fn open_path(p: &Process, path: String, flags: u64) -> KResult<u64> {
     }
     // Owner and mode: an existing file needs r and/or w; a new one needs
     // w + x on its directory, and is recorded as the caller's.
+    let makes = new || flags & fl::CREATE != 0;
+    let turn = (makes || writes).then(|| MAKING.lock());
     let exists = fs::stat(&path).is_ok();
+    if new && exists {
+        return Err(Errno::Exist);
+    }
     let u = fs_uid(p);
     if exists {
         let want =
@@ -672,6 +723,15 @@ pub(crate) fn open_path(p: &Process, path: String, flags: u64) -> KResult<u64> {
     if !exists && flags & fl::CREATE != 0 {
         perm::created(&path, u, false);
     }
+    drop(turn);
+    if !makes && !writes && u != 0 {
+        // Another program may have been making this very file: once it is
+        // done, ask again, now that the file has its owner.
+        drop(MAKING.lock());
+        let want =
+            if flags & fl::READ != 0 { perm::R } else { 0 } | if writes { perm::W } else { 0 };
+        perm::check(u, &path, want)?;
+    }
     p.add_fd(f)
 }
 
@@ -684,7 +744,8 @@ fn sys_chmod(p: &Process, path: u64, len: u64, mode: u64) -> KResult<u64> {
 /// chmod for an already absolute path (native and Linux calls).
 pub(crate) fn chmod_path(p: &Process, path: &str, mode: u64) -> KResult<u64> {
     let path = String::from(path);
-    p.sandbox.lock().require(process::cap::FS_WRITE)?;
+    // A change to the file as any other: only where it may write.
+    p.sandbox.lock().check_write(&path)?;
     perm::check(fs_uid(p), &path, 0)?;
     fs::stat(&path)?;
     crate::undo::note(p, &path)?;
@@ -694,8 +755,8 @@ pub(crate) fn chmod_path(p: &Process, path: &str, mode: u64) -> KResult<u64> {
 
 /// chown(path, uid): root only.
 fn sys_chown(p: &Process, path: u64, len: u64, owner: u64) -> KResult<u64> {
-    p.sandbox.lock().require(process::cap::FS_WRITE)?;
     let path = native_path(path, len, true)?;
+    p.sandbox.lock().check_write(&path)?;
     fs::stat(&path)?;
     let owner = u32::try_from(owner).map_err(|_| Errno::Inval)?;
     perm::chown(fs_uid(p), &path, owner)?;
@@ -896,8 +957,11 @@ fn sys_spawn(
 }
 
 /// `nohang != 0`: return EBUSY instead of blocking if still running.
-fn sys_wait(pid: u64, code_out: u64, nohang: u64) -> KResult<u64> {
+pub(crate) fn sys_wait(p: &Process, pid: u64, code_out: u64, nohang: u64) -> KResult<u64> {
     let child: Arc<Process> = process::get(pid).ok_or(Errno::Child)?;
+    if child.ppid.load(core::sync::atomic::Ordering::SeqCst) != p.pid {
+        return Err(Errno::Child);
+    }
     if code_out != 0 {
         check_range(code_out, 8, true)?;
     }
@@ -1103,7 +1167,7 @@ fn sys_pty(p: &Process, a: u64, b: u64, c: u64, d: u64) -> KResult<u64> {
     match a {
         0 => {
             check_range(d, 16, true)?;
-            let (m, s) = crate::pty::open(b.clamp(1, 1000) as u16, c.clamp(1, 1000) as u16);
+            let (m, s) = crate::pty::open(p.pid, b.clamp(1, 1000) as u16, c.clamp(1, 1000) as u16);
             let mfd = p.add_fd(m)?;
             let sfd = match p.add_fd(s) {
                 Ok(fd) => fd,
@@ -1121,7 +1185,7 @@ fn sys_pty(p: &Process, a: u64, b: u64, c: u64, d: u64) -> KResult<u64> {
         }
         2 => Ok(term(b)?.set_raw(c == 1) as u64),
         3 => {
-            term(b)?.set_leader(c);
+            term(b)?.set_leader(p.pid, c)?;
             Ok(0)
         }
         _ => Err(Errno::Inval),
@@ -1601,9 +1665,13 @@ fn sys_poll(p: &Process, fds: u64, n: u64, timeout_ms: u64) -> KResult<u64> {
 
 /// shm_open(name, len, size) -> fd (needs FS_WRITE).
 fn sys_shm_open(p: &Process, name: u64, len: u64, size: u64) -> KResult<u64> {
-    p.sandbox.lock().require(process::cap::FS_WRITE)?;
+    let uid = {
+        let sandbox = p.sandbox.lock();
+        sandbox.require(process::cap::FS_WRITE)?;
+        sandbox.uid
+    };
     let name = copy_path(name, len)?;
-    let s = crate::shm::open(&name, size)?;
+    let s = crate::shm::open(uid, &name, size)?;
     p.add_fd(s)
 }
 

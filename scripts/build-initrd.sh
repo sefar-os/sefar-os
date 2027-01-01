@@ -353,7 +353,11 @@ fi
 mkdir -p "$STAGE/share/install"
 # The installed menu adds `installed` to each kernel command line: the
 # desktop then offers no install and no welcome window.
-sed -e "s/@TIMEOUT@/3/" -e "s/@DEFAULT@/1/" -e "s/^\( *cmdline: .*\)$/\1 installed/" \
+install_entry=1
+if [ "${BOOT_MENU:-}" = none ]; then
+  case "${MODE:-desktop}" in server) install_entry=3 ;; console) install_entry=2 ;; esac
+fi
+sed -e "s/@TIMEOUT@/3/" -e "s/@DEFAULT@/$install_entry/" -e "s/^\( *cmdline: .*\)$/\1 installed/" \
   boot/limine.conf > "$STAGE/share/install/limine.conf"
 # The way back when a display driver put on the disk leaves no picture.
 cat >> "$STAGE/share/install/limine.conf" <<'MENU'

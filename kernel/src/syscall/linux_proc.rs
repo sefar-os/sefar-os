@@ -267,7 +267,7 @@ pub fn waitid(
 
 /// May `from` signal `to`? Root may signal anyone but kernel-started
 /// processes; others their own processes, descendants or group.
-fn may_signal(from: &Process, to: &Process) -> bool {
+pub(crate) fn may_signal(from: &Process, to: &Process) -> bool {
     if from.pid == to.pid {
         return true;
     }

@@ -1568,7 +1568,18 @@ impl Ext2 {
             return Err(Errno::Inval);
         }
         let gdt_blocks = (groups as usize * 32).div_ceil(bs);
-        let mut gdt = vec![0u8; gdt_blocks * bs];
+        // The primary table follows the superblock in the first group.
+        // Budget table storage independently of the declared volume size.
+        if gdt_blocks >= bpg as usize
+            || gdt_blocks >= (blocks - first_data) as usize
+            || gdt_blocks * bs > 16 * 1024 * 1024
+        {
+            return Err(Errno::Inval);
+        }
+        let mut gdt = Vec::new();
+        gdt.try_reserve_exact(gdt_blocks * bs)
+            .map_err(|_| Errno::NoMem)?;
+        gdt.resize(gdt_blocks * bs, 0);
         let spb = (bs / SECTOR) as u64;
         dev.read(base + (first_data as u64 + 1) * spb, &mut gdt)?;
         for g in 0..groups as usize {

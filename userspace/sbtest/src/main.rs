@@ -125,6 +125,29 @@ fn main(args: &[&str]) -> i32 {
     if os::install(0, 0, true) != Err(Errno(1)) {
         return 14;
     }
+    // 15: owner and mode are changes like any other: inside its folder only
+    if os::chmod("/tmp/sb/ok.txt", 0o600).is_err()
+        || os::chmod("/tmp", 0o777) != Err(EACCES)
+        || os::chown("/tmp", 0) != Err(EACCES)
+        || os::chmod("/disk/secrets", 0o777) != Err(EACCES)
+    {
+        return 15;
+    }
+    // 16: a terminal's Ctrl+C ends nobody else's programs
+    let Ok((keys, screen)) = os::pty_open(80, 24) else {
+        return 16;
+    };
+    if os::pty_leader(keys, 1).is_ok() || os::pty_leader(keys, os::getpid()).is_err() {
+        return 16;
+    }
+    let _ = (os::close(keys), os::close(screen));
+    // 17: a length that cannot be rounded up is an error, not an overflow
+    if os::raw_syscall(68, [0, u64::MAX, 0, 0, 0, 0]) != -22
+        || os::raw_syscall(351, [0, u64::MAX, 4096, 1, 0, 0]) != -22
+        || os::raw_syscall(351, [0, 4096, u64::MAX, 1, 0, 0]) != -22
+    {
+        return 17;
+    }
     // 10: cannot widen: other roots, or capabilities back
     if os::sandbox(u64::MAX, &["/"]) != Err(EACCES)
         || os::sandbox(u64::MAX, &[]) != Ok(cap::FS_WRITE)

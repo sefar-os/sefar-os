@@ -827,10 +827,17 @@ pub fn thread_count() -> usize {
 
 /// Thread table as text (for the `ps` syscall).
 pub fn table() -> String {
+    table_for(|_| true)
+}
+
+pub(crate) fn table_for(visible: impl Fn(Option<u64>) -> bool) -> String {
     use core::fmt::Write;
     let s = SCHED.lock();
     let mut out = String::from("  TID  PID  NAME         STATE\n");
     for t in s.threads.values() {
+        if !visible(t.process.as_ref().map(|p| p.pid)) {
+            continue;
+        }
         let pid = t
             .process
             .as_ref()

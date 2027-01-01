@@ -257,8 +257,10 @@ def clone(name):
 
 def usb():
     big, small = clone("big"), clone("small")
-    # Room for one version only, as with the browser in it (155 MB).
-    put(small, "filler", bytes(140 << 20))
+    # Room for one version only, as with the browser in it (155 MB): beside
+    # the installed one, half of what the new one needs, however large it is.
+    size = lambda image: sum(len(from_iso(image, f"/boot/{f}")) for f in ("kernel", "initrd.tar.gz"))
+    put(small, "filler", bytes(part(small, 0)[1] - size(iso) - size(newer) // 2))
     m = Machine([big, small], server_cd(newer))
     # Its /disk is the first disk's: the root password is the one made there.
     m.login()

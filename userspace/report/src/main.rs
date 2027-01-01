@@ -85,7 +85,7 @@ fn main(args: &[&str]) -> i32 {
     section(
         &mut out,
         "PCI devices (slot vendor:device class subclass)",
-        &os::pci_list(),
+        &os::try_pci_list().unwrap_or_else(|e| alloc::format!("PCI list unavailable: {e}")),
     );
     section(&mut out, "mounted", &file("/proc/mounts"));
     // Where the system stopped and how memory is used (measured since boot).

@@ -495,7 +495,10 @@ impl Station {
             return;
         }
         if u16::from_be_bytes([eth[12], eth[13]]) == ETH_EAPOL {
-            self.eapol(&eth[14..], now);
+            // Only the initial exchange precedes link protection.
+            if !group && (protected || (self.state == State::Handshake && self.keys.is_none())) {
+                self.eapol(&eth[14..], now);
+            }
         } else if self.state == State::Connected && !protected {
             // Unprotected data after the keys are set: refused.
         } else if self.state == State::Connected {
@@ -526,7 +529,12 @@ impl Station {
                     None => return,
                 }
             }
-            None => f,
+            None if self.state == State::Handshake
+                && eth.get(12..14) == Some(&ETH_EAPOL.to_be_bytes()[..]) =>
+            {
+                f
+            }
+            None => return,
         };
         self.actions.push_back(Action::SendData(out));
     }
@@ -578,6 +586,15 @@ impl Station {
             == 0
     }
 
+    fn install_group(&mut self, mut next: Group) {
+        if let Some(previous) = &self.group
+            && previous.key == next.key
+        {
+            next.rx_pn = previous.rx_pn;
+        }
+        self.group = Some(next);
+    }
+
     fn eapol(&mut self, p: &[u8], now: u64) {
         // EAPOL header, then the key descriptor.
         if p.len() < EAPOL_KEY_LEN || p[1] != 3 || p[4] != 2 {
@@ -600,12 +617,8 @@ impl Station {
         let Some(data) = p.get(99..99 + dlen) else {
             return;
         };
-        // A replay counter that does not go up is an old or forged frame.
-        // (Message 1 may repeat with the same counter before keys exist.)
-        if let Some(r) = self.replay
-            && replay <= r
-            && !(info & KI_MIC == 0 && replay == r)
-        {
+        // Only authenticated messages advance the committed counter.
+        if self.replay.is_some_and(|r| replay <= r) {
             return;
         }
         self.eapol_version = p[0].clamp(1, 2);
@@ -638,17 +651,15 @@ impl Station {
                 &k.kck,
             );
             self.pending = Some(k);
-            self.replay = Some(replay);
             self.log("WPA2: message 1 received, message 2 sent".into());
             self.send_eapol(m2);
         } else if pairwise && info & (KI_ACK | KI_MIC | KI_INSTALL) == KI_ACK | KI_MIC | KI_INSTALL
         {
             // Message 3: keys confirmed; carries the group key.
-            let Some(k) = self.pending.take().or_else(|| self.keys.take()) else {
+            let Some(k) = self.pending.as_ref().or(self.keys.as_ref()) else {
                 return;
             };
             if nonce != self.anonce || !Self::mic_ok(p, &k.kck) {
-                self.pending = Some(k);
                 return self.log("WPA2: message 3 refused (MIC or nonce wrong)".into());
             }
             let Some(kd) = (if info & KI_ENCRYPTED != 0 {
@@ -656,7 +667,6 @@ impl Station {
             } else {
                 None
             }) else {
-                self.pending = Some(k);
                 return self.log("WPA2: message 3 key data could not be decrypted".into());
             };
             // The AP's RSN element must be the one it advertised
@@ -688,8 +698,15 @@ impl Station {
             );
             // Message 4 goes out before the key is used.
             self.send_eapol(m4);
-            self.keys = Some(k);
-            self.group = Some(g);
+            if let Some(next) = self.pending.take()
+                && !self
+                    .keys
+                    .as_ref()
+                    .is_some_and(|active| active.tk == next.tk)
+            {
+                self.keys = Some(next);
+            }
+            self.install_group(g);
             self.snonce = [0; 32];
             if self.state != State::Connected {
                 self.state = State::Connected;
@@ -724,7 +741,7 @@ impl Station {
             };
             let kck = k.kck;
             self.replay = Some(replay);
-            self.group = Some(g);
+            self.install_group(g);
             let reply = self.eapol_key(
                 KI_VERSION_AES | KI_MIC | KI_SECURE,
                 replay,
@@ -757,4 +774,24 @@ pub fn mac_str(m: &Mac) -> String {
         "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         m[0], m[1], m[2], m[3], m[4], m[5]
     )
+}
+
+#[cfg(test)]
+mod key_lifecycle {
+    use super::*;
+
+    #[test]
+    fn unchanged_group_preserves_packet_number() {
+        let mut station = Station::new([0; 6], Box::new(|bytes| bytes.fill(1)));
+        let group = |byte, rx_pn| Group {
+            id: 1,
+            key: [byte; 16],
+            rx_pn,
+        };
+        station.install_group(group(1, 47));
+        station.install_group(group(1, 0));
+        assert_eq!(station.group.as_ref().unwrap().rx_pn, 47);
+        station.install_group(group(2, 0));
+        assert_eq!(station.group.as_ref().unwrap().rx_pn, 0);
+    }
 }

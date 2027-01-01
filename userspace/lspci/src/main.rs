@@ -83,7 +83,14 @@ fn model(v: u16, d: u16) -> &'static str {
 
 fn main(args: &[&str]) -> i32 {
     let numeric = args.contains(&"-n");
-    for line in os::pci_list().lines() {
+    let list = match os::try_pci_list() {
+        Ok(list) => list,
+        Err(e) => {
+            os::eprintln!("lspci: {}", e);
+            return 1;
+        }
+    };
+    for line in list.lines() {
         let f: alloc::vec::Vec<&str> = line.split_whitespace().collect();
         if f.len() < 4 {
             continue;

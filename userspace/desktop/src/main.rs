@@ -3043,7 +3043,8 @@ impl Ui {
         let hashes = os::users::shadow();
         let ok = match hashes.iter().find(|h| h.name == self.user) {
             Some(h) => h.verify(&self.password),
-            None => true, // no password set for this user
+            // Started from a USB drive: nobody has a password.
+            None => !os::users::is_kept(os::users::SHADOW),
         };
         os::audit(if ok {
             "screen unlocked"

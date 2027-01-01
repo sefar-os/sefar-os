@@ -64,10 +64,11 @@ struct Inner {
     cols: u16,
     rows: u16,
     /// The foreground process group (0: none set yet).
-    fg: u64,
+    fg: Option<(u64, u64)>, // (process selecting the foreground, group)
     /// The process started on the terminal: Ctrl+C ends its children when
     /// no foreground group is set (Sefar OS programs do not set one).
     leader: u64,
+    owner: u64,
     master_open: bool,
     slaves: usize,
 }
@@ -78,7 +79,7 @@ pub struct Master(Arc<Pty>);
 pub struct Slave(Arc<Pty>);
 
 /// A new terminal: (master, slave).
-pub fn open(cols: u16, rows: u16) -> (FileRef, FileRef) {
+pub fn open(owner: u64, cols: u16, rows: u16) -> (FileRef, FileRef) {
     let p = Arc::new(Pty(SpinLock::new(Inner {
         termios: default_termios(),
         input: VecDeque::new(),
@@ -87,8 +88,9 @@ pub fn open(cols: u16, rows: u16) -> (FileRef, FileRef) {
         output: VecDeque::new(),
         cols,
         rows,
-        fg: 0,
+        fg: None,
         leader: 0,
+        owner,
         master_open: true,
         slaves: 1,
     })));
@@ -165,16 +167,59 @@ impl Pty {
         signal_group(fg, crate::process::sig::SIGWINCH);
     }
 
+    fn clear_exited_selector(&self) {
+        let previous = self.0.lock().fg;
+        if let Some((pid, _)) = previous
+            && crate::process::get(pid).is_none_or(|p| crate::process::finished(&p))
+        {
+            let mut inner = self.0.lock();
+            if inner.fg == previous {
+                inner.fg = None;
+            }
+        }
+    }
+
     pub fn foreground(&self) -> u64 {
-        self.0.lock().fg
+        self.clear_exited_selector();
+        self.0.lock().fg.map_or(0, |(_, group)| group)
     }
 
-    pub fn set_foreground(&self, pgid: u64) {
-        self.0.lock().fg = pgid;
+    pub fn set_foreground(&self, caller: u64, pgid: u64) -> KResult<()> {
+        // A nested shell returning control to the terminal's native leader
+        // only relinquishes its own selection. It cannot select an ancestor
+        // as a signal target. A crashed selector is handled on next input.
+        let (leader, fg) = {
+            let i = self.0.lock();
+            (i.leader, i.fg)
+        };
+        if leader != 0
+            && pgid != 0
+            && fg.is_some_and(|(pid, _)| pid == caller)
+            && crate::process::is_descendant(caller, leader)
+            && crate::process::get(leader).is_some_and(|p| {
+                !p.is_linux() && p.pgid.load(core::sync::atomic::Ordering::SeqCst) == pgid
+            })
+        {
+            let mut i = self.0.lock();
+            if i.leader != leader || i.fg != fg {
+                return Err(Errno::Perm);
+            }
+            i.fg = None;
+            return Ok(());
+        }
+        check_foreground(caller, pgid)?;
+        self.0.lock().fg = Some((caller, pgid));
+        Ok(())
     }
 
-    pub fn set_leader(&self, pid: u64) {
+    pub fn set_leader(&self, caller: u64, pid: u64) -> KResult<()> {
+        if caller != self.0.lock().owner
+            || (pid != caller && !crate::process::is_descendant(pid, caller))
+        {
+            return Err(Errno::Perm);
+        }
         self.0.lock().leader = pid;
+        Ok(())
     }
 
     /// Raw mode on or off (Sefar OS programs); returns whether it was raw.
@@ -197,7 +242,12 @@ impl Pty {
 
     /// Keys typed (the master writes).
     fn typed(&self, data: &[u8]) {
-        let mut sigs: Vec<(u64, u64)> = Vec::new();
+        enum Target {
+            Group((u64, u64)),
+            Children { owner: u64, leader: u64 },
+        }
+        let mut sigs = Vec::new();
+        self.clear_exited_selector();
         {
             let mut i = self.0.lock();
             for &b0 in data {
@@ -215,9 +265,16 @@ impl Pty {
                     echo(&mut i, b);
                     put_out(&mut i, b"\n");
                     i.line.clear();
-                    sigs.push((if i.fg != 0 { i.fg } else { 0 }, n));
-                    if i.fg == 0 && i.leader != 0 {
-                        sigs.push((u64::MAX, i.leader));
+                    if let Some(fg) = i.fg {
+                        sigs.push((Target::Group(fg), n));
+                    } else if i.leader != 0 {
+                        sigs.push((
+                            Target::Children {
+                                owner: i.owner,
+                                leader: i.leader,
+                            },
+                            n,
+                        ));
                     }
                     continue;
                 }
@@ -280,21 +337,43 @@ impl Pty {
             }
         }
         for (target, n) in sigs {
-            if target == u64::MAX {
-                crate::process::kill_descendants(n);
-            } else {
-                signal_group(target, n);
+            match target {
+                Target::Group(group) => signal_group(Some(group), n),
+                Target::Children { owner, leader } => {
+                    // Parentage may have changed since the terminal was configured.
+                    if owner == leader || crate::process::is_descendant(leader, owner) {
+                        crate::process::signal_descendants(leader, n);
+                    }
+                }
             }
         }
     }
 }
 
-fn signal_group(pgid: u64, n: u64) {
-    if pgid == 0 {
-        return;
+pub(crate) fn check_foreground(caller: u64, pgid: u64) -> KResult<()> {
+    if pgid != 0
+        && crate::process::group(pgid)
+            .iter()
+            .any(|p| p.pid == caller || crate::process::is_descendant(p.pid, caller))
+    {
+        Ok(())
+    } else {
+        Err(Errno::Perm)
     }
+}
+
+fn signal_group(fg: Option<(u64, u64)>, n: u64) {
+    let Some((caller, pgid)) = fg else { return };
+    let Some(from) = crate::process::get(caller) else {
+        return;
+    };
+    // Group membership can change after TIOCSPGRP. Check each recipient.
     for p in crate::process::group(pgid) {
-        crate::process::send_signal(&p, n);
+        if (p.pid == caller || crate::process::is_descendant(p.pid, caller))
+            && crate::syscall::linux_proc::may_signal(&from, &p)
+        {
+            crate::process::send_signal(&p, n);
+        }
     }
 }
 

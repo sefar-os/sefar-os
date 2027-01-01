@@ -103,18 +103,21 @@ pub struct Sandbox {
 /// Files only root may read or change (password hashes, system settings,
 /// the user list). Paths are compared after normalisation and ignoring
 /// case, since FAT names are case-insensitive (`/disk/SHADOW` is the same file).
-const ROOT_ONLY: [&[&str]; 8] = [
+const ROOT_ONLY: [&[&str]; 11] = [
     &["disk", "admins"],
+    &["disk", "admins.new"],
     &["disk", "agents.db"],
     &["disk", "shadow"],
+    &["disk", "shadow.new"],
     &["disk", "passwd"],
+    &["disk", "passwd.new"],
     &["disk", "system.cfg"],
     &["disk", "system.cfg.new"],
     &["disk", "system.cfg.old"],
     &["disk", "perms"],
 ];
 /// Of those, the ones others may not even read.
-const ROOT_READ_ONLY: [&[&str]; 1] = [&["disk", "shadow"]];
+const ROOT_READ_ONLY: [&[&str]; 2] = [&["disk", "shadow"], &["disk", "shadow.new"]];
 
 /// Secrets for the system's own programs (the assistant's API key): no
 /// sandboxed process (an agent, or anything it runs) may read, list or
@@ -171,6 +174,17 @@ impl Sandbox {
     /// Is this process confined (capabilities dropped or writes confined)?
     pub fn is_sandboxed(&self) -> bool {
         self.caps != cap::ALL || self.write_roots.is_some() || self.read_roots.is_some()
+    }
+
+    /// login and spawn_as confine a person's writes to their home and tmp.
+    /// This exception applies only to interactive session operations. Never
+    /// use it to grant administrative rights or bypass filesystem checks.
+    pub fn session_access(&self) -> bool {
+        self.is_admin()
+            || (self.uid != 0
+                && !crate::agents::is_agent(self.uid)
+                && self.caps == cap::ALL
+                && self.read_roots.is_none())
     }
 
     /// May the process read `path`? (Only a few root-only files, and the
@@ -563,6 +577,8 @@ pub struct Process {
     pub sid: AtomicU64,
     /// Its parent exited: nobody will wait for it, so it removes itself.
     orphan: AtomicBool,
+    /// Exit cleanup has reached the point where an orphan may be unlinked.
+    ready_to_reap: AtomicBool,
     /// Per thread: address to clear and wake when the thread exits
     /// (`set_tid_address`, `CLONE_CHILD_CLEARTID`).
     pub clear_tid: SpinLock<BTreeMap<ThreadId, u64>>,
@@ -1105,6 +1121,7 @@ fn new_process(
         pgid: AtomicU64::new(parent.map_or(pid, |p| p.pgid.load(Ordering::SeqCst))),
         sid: AtomicU64::new(parent.map_or(pid, |p| p.sid.load(Ordering::SeqCst))),
         orphan: AtomicBool::new(false),
+        ready_to_reap: AtomicBool::new(false),
         clear_tid: SpinLock::new(BTreeMap::new()),
         cmd: SpinLock::new(parent.map_or_else(Default::default, |p| p.cmd.lock().clone())),
         started: crate::time::uptime_ms(),
@@ -1901,7 +1918,10 @@ impl Process {
     /// For `MAP_FIXED_NOREPLACE`: `[addr, addr + len)` lies in the mmap
     /// window and has no page mapped (Linux answers EEXIST otherwise).
     pub fn mmap_range_free(&self, addr: u64, len: u64) -> bool {
-        let len = len.next_multiple_of(PAGE_SIZE);
+        // Checked: a length near 2^64 from a program must not overflow.
+        let Some(len) = len.checked_next_multiple_of(PAGE_SIZE) else {
+            return false;
+        };
         if !self.in_mmap_window(addr, len) {
             return false;
         }
@@ -2325,7 +2345,9 @@ impl Process {
     /// old translations, so the frames are freed once every CPU has
     /// flushed its TLB (`memory::tlb`).
     pub fn munmap(&self, addr: u64, len: u64) -> KResult<()> {
-        let len = len.next_multiple_of(PAGE_SIZE);
+        let len = len
+            .checked_next_multiple_of(PAGE_SIZE)
+            .ok_or(Errno::Inval)?;
         if len == 0 || !(self.in_mmap_window(addr, len) || self.in_jit_window(addr, len)) {
             return Err(Errno::Inval);
         }
@@ -2365,10 +2387,8 @@ impl Process {
     /// Linux `mremap`: shrink in place, or grow by moving the frames to a
     /// new, larger range (`may_move`), with zeroed pages after them.
     pub fn mremap(&self, old: u64, old_len: u64, new_len: u64, may_move: bool) -> KResult<u64> {
-        let (old_len, new_len) = (
-            old_len.next_multiple_of(PAGE_SIZE),
-            new_len.next_multiple_of(PAGE_SIZE),
-        );
+        let up = |n: u64| n.checked_next_multiple_of(PAGE_SIZE).ok_or(Errno::Inval);
+        let (old_len, new_len) = (up(old_len)?, up(new_len)?);
         if new_len == 0 || !self.in_mmap_window(old, old_len) {
             return Err(Errno::Inval);
         }
@@ -2385,8 +2405,19 @@ impl Process {
         if too_large(extra) {
             return Err(Errno::NoMem);
         }
-        let new = self.reserve(new_len)?;
         let mut space = self.space.lock();
+        // Shared memory and devices stay where they were mapped: what keeps
+        // their frames alive, and read-only, is noted by address.
+        if space.used(old, old + old_len).any(|va| {
+            space
+                .translate(va)
+                .map(|(_, fl)| fl)
+                .or_else(|| space.lazy_flags(va))
+                .is_some_and(|fl| fl & (flags::NOT_OWNED | flags::READ_ONLY_VIEW) != 0)
+        }) {
+            return Err(Errno::Inval);
+        }
+        let new = self.reserve(new_len)?;
         for off in space.used(old, old + old_len).map(|va| va - old) {
             if space.lazy_flags(old + off).is_some() {
                 space.move_promise(old + off, new + off).map_err(map_err)?;
@@ -2621,10 +2652,15 @@ pub fn exit_current(code: i64) -> ! {
         for c in kids {
             c.ppid.store(1, Ordering::SeqCst);
             c.orphan.store(true, Ordering::SeqCst);
-            if finished(&c) {
+            if c.ready_to_reap.load(Ordering::SeqCst) {
                 PROCS.lock().remove(&c.pid);
             }
         }
+        // Pair with the parent's store to orphan and load of ready_to_reap.
+        // At least one side sees the other store, even if both exit on
+        // different CPUs before the scheduler marks either thread finished.
+        // A live parent still waits for the scheduler's completion as usual.
+        p.ready_to_reap.store(true, Ordering::SeqCst);
         if p.orphan.load(Ordering::SeqCst) {
             PROCS.lock().remove(&p.pid);
         }
@@ -2714,11 +2750,15 @@ pub fn kill(p: &Process) {
 /// Ctrl+C does: SIGINT, which ends programs that do not handle it.
 /// Returns how many processes were signalled.
 pub fn kill_descendants(ancestor: Pid) -> usize {
+    signal_descendants(ancestor, sig::SIGINT)
+}
+
+pub(crate) fn signal_descendants(ancestor: Pid, signal: u64) -> usize {
     let victims: Vec<Arc<Process>> = PROCS.lock().values().cloned().collect();
     let mut n = 0;
     for v in victims {
         if !v.killed.load(Ordering::SeqCst) && is_descendant(v.pid, ancestor) {
-            send_signal(&v, sig::SIGINT);
+            send_signal(&v, signal);
             n += 1;
         }
     }
@@ -2727,6 +2767,25 @@ pub fn kill_descendants(ancestor: Pid) -> usize {
 
 /// Process whose children Ctrl+C on the text console kills (the shell).
 pub static CONSOLE_LEADER: AtomicU64 = AtomicU64::new(0);
+
+/// A session shell keeps its claim until it exits, including while a job
+/// inherits stdin. A terminal window must never replace the console shell.
+pub(crate) fn claim_console(p: &Process) -> KResult<u64> {
+    if !p.sandbox.lock().session_access()
+        || crate::input::grabbed()
+        || !p.fd(0).is_ok_and(|fd| fd.is_console())
+    {
+        return Err(Errno::Perm);
+    }
+    let old = CONSOLE_LEADER.load(Ordering::SeqCst);
+    if old != 0 && old != p.pid && get(old).is_some_and(|shell| !finished(&shell)) {
+        return Err(Errno::Busy);
+    }
+    CONSOLE_LEADER
+        .compare_exchange(old, p.pid, Ordering::SeqCst, Ordering::SeqCst)
+        .map(|_| 0)
+        .map_err(|_| Errno::Busy)
+}
 
 /// Ctrl+C on the console (interrupt context).
 pub fn console_interrupt() {

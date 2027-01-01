@@ -435,6 +435,24 @@ const TESTS: &[(&str, fn())] = &[
         "sandbox: the microphone only with the person's leave",
         test_microphone,
     ),
+    (
+        "isolation: process and terminal ownership",
+        test_native_ownership,
+    ),
+    ("isolation: shared names are local to one uid", test_shm_uid),
+    ("isolation: orphan cleanup on exit", test_orphan_cleanup),
+    (
+        "isolation: ordinary login and nested shell",
+        test_session_access,
+    ),
+    (
+        "network: neighbour lifetime and reconnect",
+        crate::net::test_neighbours,
+    ),
+    (
+        "network: bounded TCP listener admission",
+        crate::net::tcp::test_listener,
+    ),
     ("pty: line discipline", test_pty_discipline),
     ("pty: interactive bash, Ctrl+C", test_pty_bash),
     (
@@ -2214,6 +2232,7 @@ fn test_guitest() {
 }
 
 fn test_consent() {
+    crate::consent::self_test();
     let spawn =
         |args: &[&str]| process::spawn_elf("/bin/guitest", args, process::console_fds()).unwrap();
     // No desktop: nobody to ask.
@@ -2644,10 +2663,21 @@ fn test_sandbox_unit() {
     let mut user = Sandbox::unrestricted();
     user.uid = 1000;
     assert!(!user.is_admin());
-    for p in ["/disk/system.cfg.old", "/disk/system.cfg.NEW"] {
+    for p in [
+        "/disk/system.cfg.old",
+        "/disk/system.cfg.NEW",
+        "/disk/passwd.new",
+        "/disk/Admins.new",
+    ] {
         assert_eq!(user.check_write(p).err(), Some(Errno::Acces), "write {}", p);
     }
-    for p in ["/disk/shadow", "/disk/SHADOW", "/disk/./x/../shadow"] {
+    for p in [
+        "/disk/shadow",
+        "/disk/SHADOW",
+        "/disk/./x/../shadow",
+        "/disk/shadow.new",
+        "/disk/Shadow.NEW",
+    ] {
         assert_eq!(user.check_read(p).err(), Some(Errno::Acces), "read {}", p);
         assert_eq!(user.check_write(p).err(), Some(Errno::Acces), "write {}", p);
     }
@@ -2865,6 +2895,9 @@ fn test_ai_readonly() {
             && out.contains("memory:")
     );
     assert!(!out.contains("Allow?"), "read-only steps must not ask");
+    let (code, counts) = run_io("/bin/ai", &["ai", "processes"], "");
+    assert_eq!(code, 0);
+    assert!(counts.contains("threads (names private)") && !counts.contains("TID  PID"));
 }
 
 fn test_ai_confirm_yes() {
@@ -3352,6 +3385,143 @@ fn test_kill_perms() {
         process::kill(p);
         assert_eq!(process::wait(p), process::KILLED);
     }
+}
+
+fn test_native_ownership() {
+    let owner = spawn_spin(0);
+    let child = spawn_spin(owner.pid);
+    let peer = spawn_spin(0);
+    let (master, _slave) = crate::pty::open(owner.pid, 80, 24);
+    let terminal = crate::pty::of(&master).unwrap();
+    assert!(crate::pty::check_foreground(owner.pid, child.pgid.load(Ordering::SeqCst)).is_ok());
+    assert_eq!(
+        crate::pty::check_foreground(owner.pid, peer.pgid.load(Ordering::SeqCst)),
+        Err(Errno::Perm)
+    );
+    assert_eq!(terminal.set_leader(owner.pid, child.pid), Ok(()));
+    assert_eq!(terminal.set_leader(peer.pid, peer.pid), Err(Errno::Perm));
+    assert_eq!(terminal.set_leader(owner.pid, peer.pid), Err(Errno::Perm));
+    assert_eq!(
+        crate::syscall::sys_wait(&owner, child.pid, 0, 1),
+        Err(Errno::Busy)
+    );
+    assert_eq!(
+        crate::syscall::sys_wait(&peer, child.pid, 0, 1),
+        Err(Errno::Child)
+    );
+    let old = process::CONSOLE_LEADER.load(Ordering::SeqCst);
+    assert_eq!(process::claim_console(&owner), Ok(0));
+    assert_eq!(process::claim_console(&peer), Err(Errno::Busy));
+    peer.sandbox.lock().restrict(0, None).unwrap();
+    assert_eq!(process::claim_console(&peer), Err(Errno::Perm));
+    assert_eq!(crate::syscall::pci_listing(&peer), Err(Errno::Perm));
+    let card = crate::pci::FOUND
+        .lock()
+        .iter()
+        .find(|d| d.class == 3)
+        .copied()
+        .unwrap();
+    let bdf = (card.bus as u16) << 8 | (card.dev as u16) << 3 | card.func as u16;
+    peer.sandbox.lock().driver_for = Some(bdf);
+    let listing = crate::syscall::pci_listing(&peer).unwrap();
+    assert_eq!(listing.lines().count(), 1);
+    assert!(listing.starts_with(&alloc::format!(
+        "{:02x}:{:02x}.{} ",
+        card.bus,
+        card.dev,
+        card.func
+    )));
+    process::CONSOLE_LEADER.store(old, Ordering::SeqCst);
+    for p in [&child, &peer, &owner] {
+        process::kill(p);
+        assert_eq!(process::wait(p), process::KILLED);
+    }
+}
+
+fn test_session_access() {
+    let owner = spawn_spin(0);
+    let person = spawn_spin(owner.pid);
+    let nested = spawn_spin(person.pid);
+    let other = spawn_spin(owner.pid);
+    for p in [&person, &nested, &other] {
+        let mut sb = p.sandbox.lock();
+        sb.uid = if p.pid == other.pid { 1002 } else { 1001 };
+        sb.write_roots = Some(alloc::vec![alloc::vec![String::from("tmp")]]);
+        assert!(sb.is_sandboxed() && !sb.is_admin() && sb.session_access());
+    }
+    let list = crate::syscall::session_ps(&person).unwrap();
+    let sees = |pid| {
+        list.lines().skip(1).any(|l| {
+            l.split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<u64>().ok())
+                == Some(pid)
+        })
+    };
+    assert!(sees(person.pid) && sees(nested.pid) && !sees(other.pid) && !sees(owner.pid));
+    assert!(crate::syscall::pci_listing(&person).is_ok());
+    other.sandbox.lock().read_roots = Some(Vec::new());
+    assert_eq!(crate::syscall::pci_listing(&other), Err(Errno::Perm));
+    assert_eq!(crate::syscall::session_ps(&other), Err(Errno::Perm));
+    let (m, _s) = crate::pty::open(owner.pid, 80, 24);
+    let term = crate::pty::of(&m).unwrap();
+    term.set_leader(owner.pid, person.pid).unwrap();
+    let job = nested.pgid.load(Ordering::SeqCst);
+    term.set_foreground(nested.pid, job).unwrap();
+    assert_eq!(
+        term.set_foreground(nested.pid, other.pgid.load(Ordering::SeqCst)),
+        Err(Errno::Perm)
+    );
+    term.set_foreground(nested.pid, person.pgid.load(Ordering::SeqCst))
+        .unwrap();
+    assert_eq!(term.foreground(), 0);
+    term.set_foreground(nested.pid, job).unwrap();
+    process::kill(&nested);
+    process::wait(&nested);
+    assert_eq!(term.foreground(), 0);
+    let next = spawn_spin(person.pid);
+    next.sandbox.lock().uid = 1001;
+    m.write(&[3]).unwrap();
+    assert!(next.killed.load(Ordering::SeqCst));
+    for p in [&next, &person, &other, &owner] {
+        process::kill(p);
+        process::wait(p);
+    }
+}
+
+fn test_orphan_cleanup() {
+    // Observe the child without wait(), which would itself remove the entry.
+    for round in 0..10 {
+        let parent = spawn_spin(0);
+        let child = spawn_spin(parent.pid);
+        if round == 0 {
+            process::kill(&child);
+            sched::join(child.main_tid());
+            assert!(process::get(child.pid).is_some(), "still waitable");
+        }
+        process::kill(&parent);
+        if round == 1 {
+            sched::join(parent.main_tid());
+            assert!(process::get(child.pid).is_some(), "still alive");
+        }
+        if round != 0 {
+            process::kill(&child);
+        }
+        sched::join(child.main_tid());
+        assert_eq!(process::wait(&parent), process::KILLED);
+        assert!(process::get(child.pid).is_none(), "orphan in round {round}");
+    }
+}
+
+fn test_shm_uid() {
+    let first = crate::shm::open(1001, "test", 4096).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &crate::shm::open(1001, "test", 0).unwrap()
+    ));
+    assert!(crate::shm::open(1002, "test", 0).is_err());
+    let second = crate::shm::open(1002, "test", 4096).unwrap();
+    assert!(!Arc::ptr_eq(&first, &second));
 }
 
 fn test_ctrl_c() {
@@ -3860,7 +4030,7 @@ fn test_p3_shm() {
     // which may come a tick after `wait` returns: allow up to a second.
     let mut gone = false;
     for _ in 0..100 {
-        if crate::shm::open("p3test", 0).is_err() {
+        if crate::shm::open(0, "p3test", 0).is_err() {
             gone = true;
             break;
         }
@@ -6655,7 +6825,7 @@ fn pty_expect(m: &file::FileRef, seen: &mut String, want: &str, ms: u64) -> bool
 }
 
 fn test_pty_discipline() {
-    let (m, s) = crate::pty::open(80, 24);
+    let (m, s) = crate::pty::open(0, 80, 24);
     let t = crate::pty::of(&m).unwrap().clone();
     assert!(s.is_tty() && !m.is_tty() && t.size() == (80, 24));
     let mut seen = String::new();
@@ -6704,14 +6874,14 @@ fn test_pty_bash() {
         crate::kprint!("(skipped: no Debian files in this build) ");
         return;
     }
-    let (m, s) = crate::pty::open(80, 24);
+    let (m, s) = crate::pty::open(0, 80, 24);
     let p = process::spawn_elf(
         "/bin/bash",
         &["bash", "--norc", "--noprofile", "-i"],
         alloc::vec![Some(s.clone()), Some(s.clone()), Some(s)],
     )
     .unwrap();
-    crate::pty::of(&m).unwrap().set_leader(p.pid);
+    crate::pty::of(&m).unwrap().set_leader(0, p.pid).unwrap();
     let mut seen = String::new();
     let step = |seen: &mut String, keys: &str, want: &str, ms: u64| {
         m.write(keys.as_bytes()).unwrap();
@@ -6758,6 +6928,7 @@ fn test_pty_bash() {
     assert!(crate::time::uptime_ms() - t < 10_000);
     m.write(b"exit\r").unwrap();
     let code = process::wait(&p);
+    assert_eq!(crate::pty::of(&m).unwrap().foreground(), 0);
     for line in seen.lines() {
         crate::kprintln!("    | {}", line.trim_end_matches('\r'));
     }

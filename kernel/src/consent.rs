@@ -197,10 +197,25 @@ pub const SESSION: u64 = 2;
 const TIMEOUT_TICKS: u64 = 120 * 100;
 pub const MAX_TEXT: usize = 300;
 
+/// Characters nobody sees that change how the text round them looks: the
+/// direction marks and overrides, and those without width. The joiners of
+/// Arabic and Persian words (U+200C, U+200D) are only refused in a scope.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// A scope must read as exactly what it grants.
+fn plain_scope(s: &str) -> bool {
+    !s.chars()
+        .any(|c| c.is_control() || unseen(c) || matches!(c, '\u{200c}' | '\u{200d}'))
+}
+
 fn clean(s: &str, max: usize, keep_newlines: bool) -> String {
     s.chars()
         .map(|c| {
-            if c.is_control() && !(keep_newlines && c == '\n') {
+            if unseen(c) || c.is_control() && !(keep_newlines && c == '\n') {
                 ' '
             } else {
                 c
@@ -214,7 +229,13 @@ fn clean(s: &str, max: usize, keep_newlines: bool) -> String {
 /// `REFUSED`, `ONCE` or `SESSION`. `Err(NoEnt)` when no desktop is running
 /// (the caller may then ask on its terminal).
 pub fn ask(p: &Process, text: &str, detail: &str, scope: &str) -> KResult<u64> {
-    let mut scope = clean(scope, MAX_SCOPE, false);
+    // A scope that cannot be shown as it is grants nothing: a permit is
+    // refused, and any other question is asked each time.
+    let shown = plain_scope(scope) && scope.chars().count() <= MAX_SCOPE;
+    if !shown && (scope.starts_with("write:") || scope.starts_with("net:")) {
+        return Err(Errno::Inval);
+    }
+    let mut scope = String::from(if shown { scope } else { "" });
     let uid_now = p.sandbox.lock().uid;
     let permit = match parse_permit(&scope) {
         Some(Ok((kind, secs, canon))) => {
@@ -463,4 +484,24 @@ pub fn revoke(p: &Process, pid: u64) -> KResult<()> {
 /// Wake waiters so they notice that the display owner changed.
 pub fn display_released() {
     ANSWERED.wake_all();
+}
+
+/// For ktest: what the person reads is what was asked.
+#[cfg(feature = "ktest")]
+pub fn self_test() {
+    assert!(plain_scope("write:/data/users/sara/\u{645}\u{644}\u{641}"));
+    for bad in [
+        '\u{202e}', '\u{2066}', '\u{200b}', '\u{200d}', '\u{feff}', '\n',
+    ] {
+        assert!(
+            !plain_scope(&alloc::format!("write:/tmp/a{bad}b")),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(clean("a\u{202e}b\nc", 9, true), "a b\nc");
+    // Persian words keep their joiner.
+    assert_eq!(
+        clean("\u{645}\u{6cc}\u{200c}\u{62e}", 9, false),
+        "\u{645}\u{6cc}\u{200c}\u{62e}"
+    );
 }

@@ -222,6 +222,9 @@ test-host:
 	# Its layout, at every size of the window.
 	rustc --edition 2024 --test examples/calculator/src/layout.rs -o $(BUILD)/calculator-layout-test
 	$(BUILD)/calculator-layout-test --quiet
+	# TCP window recovery, retries and closing with an in-memory peer.
+	rustc --edition 2024 --test scripts/test-tcp.rs -o $(BUILD)/tcp-test
+	$(BUILD)/tcp-test --quiet
 	# The look file (gui/src/look.rs): the settings file it reads and writes,
 	# and the rules of its colours (light never warm, text stands out).
 	rustc --edition 2024 --test userspace/gui/src/look.rs -o $(BUILD)/look-test
@@ -289,6 +292,8 @@ test: test-host
 	# First run and login, on a desktop ISO that acts as an installed system.
 	$(MAKE) iso MODE=desktop BOOT_MENU_TIMEOUT=0 CMDLINE_EXTRA=installed ISO=$(BUILD)/login.iso
 	python3 -I scripts/test-login.py $(BUILD)/login.iso examples/calculator/out/calculator.sr
+	# The power goes while the lists of people and passwords are written.
+	python3 -I scripts/test-accounts-power.py "$(ISO)" $(BUILD)/login.iso
 	# Settings: its pages, what they do, and that it is kept.
 	python3 -I scripts/make-battery-ssdt.py $(BUILD)/battery-ssdt.aml
 	for part in look choose computer typing away; do \
@@ -310,6 +315,7 @@ test: test-host
 	python3 -I scripts/test-gpu-programs.py $(BUILD)/gpu-programs.iso
 	python3 -I scripts/test-gpu-programs.py $(BUILD)/gpu-programs.iso vtd
 	SEFAR_TEST_PROGRAMS=1 $(MAKE) iso MODE=desktop BOOT_MENU_TIMEOUT=0 CMDLINE_EXTRA="gpu=auto installed" ISO=$(BUILD)/gpu-programs-desktop.iso
+	$(SSDK) package --offline --key $(BUILD)/notice.key examples/cube > /dev/null
 	python3 -I scripts/test-gpu-cube.py $(BUILD)/gpu-programs-desktop.iso examples/cube/out/cube.sr
 	# System Monitor on the desktop: its figures, ending a program, no driver.
 	SEFAR_TEST_PROGRAMS=1 $(MAKE) iso MODE=desktop BOOT_MENU_TIMEOUT=0 CMDLINE_EXTRA=installed ISO=$(BUILD)/monitor.iso

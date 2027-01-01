@@ -81,9 +81,24 @@ def wait_log(text, timeout=60):
     return False
 
 
+def connect():
+    """To QEMU's monitor; it takes one at a time, and refuses the next while
+    the computer is too busy to see that the last one left."""
+    end = time.time() + 10
+    while True:
+        s = socket.socket(socket.AF_UNIX)
+        try:
+            s.connect(sock)
+            return s
+        except ConnectionRefusedError:
+            s.close()
+            if q.poll() is not None or time.time() > end:
+                raise
+            time.sleep(0.1)
+
+
 def mon(cmd, pause=0.3):
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(sock)
+    s = connect()
     s.sendall((cmd + "\n").encode())
     time.sleep(pause)
     s.close()
@@ -142,8 +157,7 @@ def field(r, g, b):
 
 def double_click_at(x, y):
     click_at(x, y)
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(sock)
+    s = connect()
     for b in ["1", "0", "1", "0"]:
         s.sendall(f"mouse_button {b}\n".encode())
         time.sleep(0.06)

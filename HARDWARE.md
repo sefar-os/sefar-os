@@ -2,7 +2,7 @@
 
 Sefar OS is developed and tested mostly in QEMU. These are the real computers it has run on, and what was confirmed on each. Something not listed here was not confirmed on that machine.
 
-The results below come from the versions named with them, the latest being 0.70.0 (Samsung), 0.69.0 (HP) and 0.64.1 (MacBook Pro). Version 0.71.0 was tested in QEMU and on models of the graphics cards; it was also installed on one of these computers on 2026-12-29 and runs well there, but nothing has been measured with it yet.
+The results below come from the versions named with them, the latest being 0.70.0 (Samsung), 0.69.0 (HP) and 0.64.1 (MacBook Pro). Version 0.71.0 was tested in QEMU and on models of the graphics cards; it was also installed on one of these computers on 2026-12-29 and runs well there, but nothing has been measured with it yet. Version 0.71.1, with security fixes and the same drivers, runs well on the Samsung laptop since 2027-01-01.
 
 ## Samsung laptop (2012)
 

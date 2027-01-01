@@ -20,7 +20,7 @@ fn for_each_chunk(
     addr: u64,
     len: usize,
     write: bool,
-    mut f: impl FnMut(*mut u8, usize),
+    mut f: impl FnMut(*mut u8, usize) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let end = addr.checked_add(len as u64).ok_or(Errno::Fault)?;
     if end > USER_END {
@@ -53,7 +53,7 @@ fn for_each_chunk(
             return Err(Errno::Fault);
         }
         let n = ((PAGE_SIZE - v % PAGE_SIZE).min(end - v)) as usize;
-        f(phys_to_virt(phys) as *mut u8, n);
+        f(phys_to_virt(phys) as *mut u8, n)?;
         v += n as u64;
     }
     Ok(())
@@ -71,19 +71,30 @@ pub(crate) fn solid_tile(addr: u64, pixels: usize, color: u32) -> Result<(), Err
             // No reference into potentially shared user memory is constructed.
             unsafe { ptr.cast::<u32>().add(i).write(color) };
         }
+        Ok(())
     })
 }
 
 pub fn check_range(addr: u64, len: usize, write: bool) -> Result<(), Errno> {
-    for_each_chunk(addr, len, write, |_, _| {})
+    for_each_chunk(addr, len, write, |_, _| Ok(()))
 }
 
 pub fn copy_from_user(addr: u64, len: usize) -> Result<Vec<u8>, Errno> {
-    let mut out = Vec::with_capacity(len);
+    // Most calls fit in one page. Reserve inside the validated callback
+    // so those calls still take one lock and one translation. A spanning
+    // read must check its tail too before reserving the whole buffer.
+    if len as u64 > PAGE_SIZE - addr % PAGE_SIZE {
+        check_range(addr, len, false)?;
+    }
+    let mut out = Vec::new();
     for_each_chunk(addr, len, false, |p, n| {
+        if out.is_empty() {
+            out.try_reserve_exact(len).map_err(|_| Errno::NoMem)?;
+        }
         // SAFETY: `p..p+n` is inside a validated, present user frame,
         // reached through the HHDM.
-        out.extend_from_slice(unsafe { core::slice::from_raw_parts(p, n) })
+        out.extend_from_slice(unsafe { core::slice::from_raw_parts(p, n) });
+        Ok(())
     })?;
     Ok(out)
 }
@@ -94,6 +105,7 @@ pub fn copy_to_user(addr: u64, data: &[u8]) -> Result<(), Errno> {
         // SAFETY: as above, and the page is user-writable.
         unsafe { core::ptr::copy_nonoverlapping(data[off..].as_ptr(), p, n) };
         off += n;
+        Ok(())
     })
 }
 

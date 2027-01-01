@@ -39,7 +39,7 @@ fn now_ms() -> i64 {
 
 /// Ask one server: how far its clock is ahead of ours (ms), counting the
 /// answer as sent half a round trip before it arrived.
-fn ask(host: &str) -> Option<i64> {
+fn ask(host: &str) -> Option<(u32, i64)> {
     let (name, port) = host_port(host, 123)?;
     let ip = resolve(&name).ok()?;
     let fd = os::socket(os::SOCK_UDP).ok()?;
@@ -58,10 +58,16 @@ fn ask(host: &str) -> Option<i64> {
             return None;
         }
         let mut b = [0u8; 128];
-        let (n, from, _) = os::recv_from(fd, &mut b).ok()?;
+        let (n, from, source_port) = os::recv_from(fd, &mut b).ok()?;
         let local = now_ms();
         let rtt = os::sysinfo().uptime_ms.saturating_sub(start) as i64;
-        if n < 48 || from != ip || b[0] & 7 != 4 || !(1..16).contains(&b[1]) || b[24..32] != nonce {
+        if n < 48
+            || from != ip
+            || source_port != port
+            || b[0] & 7 != 4
+            || !(1..16).contains(&b[1])
+            || b[24..32] != nonce
+        {
             return None;
         }
         // LI 3 = the server's clock is not synchronised.
@@ -77,7 +83,11 @@ fn ask(host: &str) -> Option<i64> {
             secs
         };
         let ms = ((secs - NTP_UNIX) * 1000 + ((frac * 1000) >> 32)) as i64;
-        Some(ms + rtt / 2 - local)
+        let floor = env!("SEFAR_BUILD_DAY").parse::<i64>().ok()?;
+        if ms < floor {
+            return None;
+        }
+        Some((ip, ms + rtt / 2 - local))
     })();
     let _ = os::close(fd);
     r
@@ -85,7 +95,12 @@ fn ask(host: &str) -> Option<i64> {
 
 /// The agreed time (Unix ms) from `servers`, needing `need` in agreement.
 fn agreed(servers: &[&str], need: usize) -> Option<i64> {
-    let mut offs: Vec<i64> = servers.iter().filter_map(|s| ask(s)).collect();
+    let mut seen = alloc::collections::BTreeSet::new();
+    let mut offs: Vec<i64> = servers
+        .iter()
+        .filter_map(|s| ask(s))
+        .filter_map(|(ip, off)| seen.insert(ip).then_some(off))
+        .collect();
     offs.sort();
     // The largest group within AGREE_MS of each other; its middle value.
     let mut best: Option<&[i64]> = None;
@@ -125,6 +140,12 @@ fn sync(servers: &[&str], need: usize) -> bool {
     }
 }
 
+// Count configured names before DNS or polling. A failed second server
+// must never reduce the quorum of a multi-server configuration.
+fn quorum(configured: &[&str]) -> usize {
+    if configured.len() == 1 { 1 } else { 2 }
+}
+
 /// The servers system.cfg names; None: it says not to ask any.
 fn servers() -> Option<String> {
     let cfg = os::users::read_file("/disk/system.cfg")
@@ -162,7 +183,7 @@ fn main(args: &[&str]) -> i32 {
             Some(s) => alloc::vec![*s],
             None => all.split_whitespace().collect(),
         };
-        let need = if one.is_some() { 1 } else { 2.min(list.len()) };
+        let need = quorum(&list);
         return if sync(&list, need) { 0 } else { 1 };
     }
     // The service: wait for an address from DHCP (up to 2 minutes), then
@@ -185,7 +206,7 @@ fn main(args: &[&str]) -> i32 {
             (_, Some(s)) => alloc::vec![*s],
             (Some(all), _) => all.split_whitespace().collect(),
         };
-        let need = if one.is_some() { 1 } else { 2.min(list.len()) };
+        let need = quorum(&list);
         if sync(&list, need) {
             fails = 0;
             wait(6 * 3600 * 1000, &now);

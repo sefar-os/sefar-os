@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.71.0%20preview-D9824F" alt="Version 0.71.0, preview">
+  <img src="https://img.shields.io/badge/version-0.71.1%20preview-D9824F" alt="Version 0.71.1, preview">
   <img src="https://img.shields.io/badge/license-MPL--2.0-blue" alt="License: MPL-2.0">
   <img src="https://img.shields.io/badge/arch-x86--64%20UEFI-555" alt="x86-64 UEFI">
   <a href="https://sefar-os.org"><img src="https://img.shields.io/badge/website-sefar--os.org-1E1410" alt="Website"></a>
@@ -96,7 +96,7 @@ Download the images from **[sefar-os.org](https://sefar-os.org)**:
 - **Desktop Native**: the desktop with Sefar Browser.
 - **Server Native**: a console with login, networking and an HTTP server.
 
-This repository holds the source of version 0.71.0. The site says which version each image is, with its size and SHA-256.
+This repository holds the source of version 0.71.1. The site says which version each image is, with its size and SHA-256.
 
 Boot one in QEMU with UEFI firmware, or write it to a USB stick. Most features are tested in QEMU; what was confirmed on real computers, and with which version, is in [HARDWARE.md](HARDWARE.md).
 

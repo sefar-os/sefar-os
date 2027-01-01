@@ -75,6 +75,10 @@ pub trait FileObj: Send + Sync {
     fn file_id(&self) -> Option<(u64, u64)> {
         None
     }
+    /// Only the physical console can claim keyboard interrupts. A PTY is separate.
+    fn is_console(&self) -> bool {
+        false
+    }
     /// Is this a terminal (the console)? Programs ask with `isatty`.
     fn is_tty(&self) -> bool {
         false
@@ -468,6 +472,9 @@ impl Console {
 }
 
 impl FileObj for Console {
+    fn is_console(&self) -> bool {
+        true
+    }
     fn is_tty(&self) -> bool {
         true
     }

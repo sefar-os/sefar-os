@@ -65,6 +65,16 @@ fn x25519_agreement() {
     }
 }
 
+/// ChaCha20-Poly1305 is offered before AES, which here is a table lookup.
+#[test]
+fn hello_offers_chacha_first() {
+    let roots = crate::x509::Roots::default();
+    let hello = crate::client::Client::new("example.com", &roots, [7; 64], 0).take_output();
+    // Record and message headers, version, random, session id, suites.
+    let at = 5 + 4 + 2 + 32 + 1 + 32;
+    assert_eq!(hello[at..at + 8], [0, 6, 0x13, 3, 0x13, 1, 0x13, 2]);
+}
+
 /// FIPS-197 appendix C, both directions, and a round trip.
 #[test]
 fn aes_decrypt_fips197() {

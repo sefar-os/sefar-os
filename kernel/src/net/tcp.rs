@@ -55,6 +55,13 @@ const RTO_INITIAL: u64 = 50; // ticks (500 ms)
 const RTO_MAX: u64 = 400;
 const MAX_RETRIES: u32 = 15; // ~55 s of silence before giving up (Wi-Fi can drop bursts)
 const TIME_WAIT: u64 = 100;
+const MAX_BACKLOG: usize = 64;
+const SYN_ACK_RETRIES: u32 = 3;
+const MAX_HALF_OPEN: usize = 128;
+/// Longest pause between two probes of a closed window (60 s).
+const PERSIST_MAX: u64 = 6000;
+/// Ticks a closed socket waits for the peer's FIN (60 s).
+const FIN_WAIT: u64 = 6000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -136,6 +143,44 @@ pub fn self_test() -> Result<(), &'static str> {
 }
 
 #[cfg(feature = "ktest")]
+pub fn test_listener() {
+    let mut stack = super::new_stack(alloc::sync::Arc::new(super::NoDevice));
+    stack.tcp_listen(443).unwrap();
+    let keep = stack.tcp.add(new_tcb(State::SynReceived, 443, 1, 1, 0));
+    stack.tcp.conns.get_mut(&keep).unwrap().state = State::Established;
+    let unrelated = stack.tcp.add(new_tcb(State::SynReceived, 80, 2, 2, 0));
+    let first = stack.tcp.add(new_tcb(State::SynReceived, 443, 3, 3, 0));
+    for k in 2..MAX_BACKLOG {
+        assert!(stack.tcp.admit_incoming(443));
+        stack
+            .tcp
+            .add(new_tcb(State::SynReceived, 443, 4, k as u16 + 10, 0));
+    }
+    assert!(stack.tcp.admit_incoming(443));
+    assert!(stack.tcp.get(first).is_none());
+    assert!(stack.tcp.get(unrelated).is_some() && stack.tcp.get(keep).is_some());
+    let last = stack.tcp.add(new_tcb(State::SynReceived, 443, 5, 9, 0));
+    for t in stack.tcp.conns.values_mut().filter(|t| t.lport == 443) {
+        t.state = State::Established;
+    }
+    assert!(!stack.tcp.admit_incoming(443));
+    let t = stack.tcp.conns.get_mut(&last).unwrap();
+    t.state = State::SynReceived;
+    t.retries = SYN_ACK_RETRIES;
+    t.deadline = 1;
+    stack.tcp_timers(1);
+    stack.tcp_timers(2);
+    assert!(stack.tcp.get(last).is_none() && stack.tcp.get(keep).is_some());
+    for k in 1..MAX_HALF_OPEN {
+        let port = 9000 + k as u16;
+        assert!(stack.tcp.admit_incoming(port));
+        stack.tcp.add(new_tcb(State::SynReceived, port, 6, 10, 0));
+    }
+    assert!(stack.tcp.admit_incoming(9999));
+    assert!(stack.tcp.get(unrelated).is_none() && stack.tcp.get(keep).is_some());
+}
+
+#[cfg(feature = "ktest")]
 fn test_mss_flight() {
     // Private loopback: change the MSS on each leg of a real handshake.
     let mut stack = super::new_stack(alloc::sync::Arc::new(super::NoDevice));
@@ -189,6 +234,9 @@ pub struct Tcb {
     iss: u32,
     snd_una: u32,
     snd_nxt: u32,
+    /// The end of all that was ever sent: after a resend started over,
+    /// `snd_nxt` is behind it, and the peer may acknowledge up to here.
+    snd_max: u32,
     snd_wnd: u32,
     snd_mss: usize,
     rcv_nxt: u32,
@@ -209,6 +257,16 @@ pub struct Tcb {
     retries: u32,
     time_wait_until: u64,
     user_closed: bool,
+    /// Opened by the peer and not given to a program yet: nobody closes
+    /// it, so it goes by itself.
+    awaiting_accept: bool,
+    /// When to probe the peer's closed window (0: no need), the pause
+    /// after that, and probes without an answer.
+    persist_at: u64,
+    persist: u64,
+    probes: u32,
+    /// Closed here: when to stop waiting for the peer's FIN (0: not yet).
+    orphan_until: u64,
     advertised: u32,
 }
 
@@ -216,6 +274,15 @@ pub struct Tcp {
     conns: BTreeMap<ConnId, Tcb>,
     next_id: ConnId,
     listeners: BTreeMap<u16, VecDeque<ConnId>>,
+}
+
+impl Tcb {
+    /// `snd_nxt` moved on.
+    fn sent(&mut self) {
+        if lt(self.snd_max, self.snd_nxt) {
+            self.snd_max = self.snd_nxt;
+        }
+    }
 }
 
 /// a < b in sequence space.
@@ -285,6 +352,35 @@ impl Tcp {
         crate::random::u32()
     }
 
+    // IDs are assigned in arrival order. Preserve established connections,
+    // including those still waiting for accept(), even when the global limit is reached.
+    fn admit_incoming(&mut self, port: u16) -> bool {
+        let (mut pending, mut half_open) = (0, 0);
+        let (mut local, mut global) = (None, None);
+        for (&id, t) in &self.conns {
+            if !t.awaiting_accept {
+                continue;
+            }
+            let here = t.lport == port;
+            pending += usize::from(here);
+            if t.state == State::SynReceived {
+                half_open += 1;
+                global.get_or_insert(id);
+                if here {
+                    local.get_or_insert(id);
+                }
+            }
+        }
+        let victim = if pending >= MAX_BACKLOG {
+            local
+        } else if half_open >= MAX_HALF_OPEN {
+            global
+        } else {
+            return true;
+        };
+        victim.is_some_and(|id| self.conns.remove(&id).is_some())
+    }
+
     fn add(&mut self, t: Tcb) -> ConnId {
         let id = self.next_id;
         self.next_id += 1;
@@ -302,6 +398,7 @@ fn new_tcb(state: State, lport: u16, rip: u32, rport: u16, iss: u32) -> Tcb {
         iss,
         snd_una: iss,
         snd_nxt: iss.wrapping_add(1),
+        snd_max: iss.wrapping_add(1),
         snd_wnd: MSS as u32,
         snd_mss: DEFAULT_SEND_MSS,
         rcv_nxt: 0,
@@ -319,6 +416,11 @@ fn new_tcb(state: State, lport: u16, rip: u32, rport: u16, iss: u32) -> Tcb {
         retries: 0,
         time_wait_until: 0,
         user_closed: false,
+        awaiting_accept: state == State::SynReceived,
+        persist_at: 0,
+        persist: RTO_INITIAL,
+        probes: 0,
+        orphan_until: 0,
         advertised: RX_CAP as u32,
     }
 }
@@ -387,6 +489,7 @@ impl Stack {
                 self.tcp_segment(id, ACK | PSH, seq, in_flight, n);
                 let t = self.tcp.conns.get_mut(&id).unwrap();
                 t.snd_nxt = t.snd_nxt.wrapping_add(n as u32);
+                t.sent();
                 if t.deadline == 0 {
                     t.deadline = crate::time::ticks() + t.rto;
                 }
@@ -397,6 +500,7 @@ impl Stack {
                 self.tcp_segment(id, FIN | ACK, seq, 0, 0);
                 let t = self.tcp.conns.get_mut(&id).unwrap();
                 t.snd_nxt = t.snd_nxt.wrapping_add(1);
+                t.sent();
                 t.fin_sent = true;
                 t.state = match t.state {
                     State::Established => State::FinWait1,
@@ -406,6 +510,21 @@ impl Stack {
                 if t.deadline == 0 {
                     t.deadline = crate::time::ticks() + t.rto;
                 }
+            }
+            // Data waits, nothing is under way and the window is closed:
+            // only a probe can tell when it opens (RFC 9293, 3.8.6.1), for
+            // the peer's own word of it may be lost.
+            let t = self.tcp.conns.get_mut(&id).unwrap();
+            if unsent > 0 && outstanding == 0 && t.snd_wnd == 0 {
+                t.deadline = 0;
+                t.retries = 0;
+                if t.persist_at == 0 {
+                    t.persist = RTO_INITIAL;
+                    t.persist_at = crate::time::ticks() + t.persist;
+                }
+            } else {
+                t.persist_at = 0;
+                t.probes = 0;
             }
             return;
         }
@@ -472,6 +591,9 @@ impl Stack {
                 return; // filtered: drop silently
             }
             if flags & SYN != 0 && flags & ACK == 0 && self.tcp.listeners.contains_key(&dport) {
+                if !self.tcp.admit_incoming(dport) {
+                    return;
+                }
                 let iss = self.tcp.iss();
                 let mut t = new_tcb(State::SynReceived, dport, src, sport, iss);
                 t.snd_mss = peer_mss(&b[20..off]);
@@ -520,16 +642,29 @@ impl Stack {
         {
             let t = self.tcp.conns.get_mut(&id).unwrap();
             if flags & RST != 0 {
-                counters::TCP_RESETS_IN.inc();
-                t.error = Some(Errno::ConnReset);
-                t.state = State::Closed;
+                // Only the exact next number ends the connection; one
+                // elsewhere in the window is asked about, and the rest is
+                // a guess of somebody else's (RFC 5961, 3.2).
+                let ahead = seq.wrapping_sub(t.rcv_nxt) as usize;
+                if ahead == 0 {
+                    counters::TCP_RESETS_IN.inc();
+                    t.error = Some(Errno::ConnReset);
+                    t.state = State::Closed;
+                } else if ahead < RX_CAP - t.rx.len() {
+                    let s = t.snd_nxt;
+                    self.tcp_segment(id, ACK, s, 0, 0);
+                }
                 return;
             }
             if flags & SYN != 0 && state != State::SynReceived {
                 need_ack = true; // duplicate SYN: re-ACK
             }
             if flags & ACK != 0 {
-                if lt(t.snd_una, ack) && le(ack, t.snd_nxt) {
+                if lt(t.snd_una, ack) && le(ack, t.snd_max) {
+                    if lt(t.snd_nxt, ack) {
+                        // More arrived than was sent again (or a probe).
+                        t.snd_nxt = ack;
+                    }
                     let mut adv = ack.wrapping_sub(t.snd_una) as usize;
                     if t.syn_pending {
                         t.syn_pending = false;
@@ -538,7 +673,16 @@ impl Stack {
                     let data = adv.min(t.send_buf.len());
                     t.send_buf.drain(..data);
                     adv -= data;
-                    if adv > 0 && t.fin_sent {
+                    if adv > 0 && t.fin_queued {
+                        // Perhaps the FIN from before a resend.
+                        if !t.fin_sent {
+                            t.fin_sent = true;
+                            t.state = match t.state {
+                                State::Established => State::FinWait1,
+                                State::CloseWait => State::LastAck,
+                                s => s,
+                            };
+                        }
                         t.fin_acked = true;
                     }
                     t.snd_una = ack;
@@ -550,14 +694,23 @@ impl Stack {
                         0
                     };
                 }
-                if le(t.snd_una, ack) {
+                if le(t.snd_una, ack) && le(ack, t.snd_max) {
                     t.snd_wnd = win;
+                    if !t.user_closed {
+                        t.probes = 0; // the peer is there
+                    }
                 }
                 if t.state == State::SynReceived && !t.syn_pending {
                     t.state = State::Established;
                     let lport = t.lport;
                     if let Some(q) = self.tcp.listeners.get_mut(&lport) {
                         q.push_back(id);
+                    } else {
+                        // Nobody listens any more.
+                        let t = self.tcp.conns.get_mut(&id).unwrap();
+                        t.state = State::Closed;
+                        self.tcp_reset_reply(src, b);
+                        return;
                     }
                 }
                 let t = self.tcp.conns.get_mut(&id).unwrap();
@@ -618,10 +771,42 @@ impl Stack {
                 t.state = State::Closed;
             }
             if t.state == State::Closed {
-                let queued = self.tcp.listeners.values().any(|q| q.contains(&id));
-                if t.user_closed && !queued {
+                if t.awaiting_accept
+                    && let Some(queue) = self.tcp.listeners.get_mut(&t.lport)
+                {
+                    queue.retain(|&pending| pending != id);
+                }
+                if t.user_closed || t.awaiting_accept {
                     self.tcp.conns.remove(&id);
                 }
+                continue;
+            }
+            // The program is done and the peer never says it is: enough.
+            if t.user_closed && t.state == State::FinWait2 {
+                if t.orphan_until == 0 {
+                    t.orphan_until = now + FIN_WAIT;
+                } else if now >= t.orphan_until {
+                    t.state = State::Closed;
+                }
+                continue;
+            }
+            if t.persist_at != 0 && now >= t.persist_at {
+                t.probes += 1;
+                if t.probes > MAX_RETRIES {
+                    counters::TCP_TIMEOUTS.inc();
+                    t.error = Some(Errno::TimedOut);
+                    t.state = State::Closed;
+                    continue;
+                }
+                t.persist = (t.persist * 2).min(PERSIST_MAX);
+                t.persist_at = now + t.persist;
+                // One byte past the window. `snd_nxt` stays: the peer need
+                // not take it.
+                let seq = t.snd_nxt;
+                if lt(t.snd_max, seq.wrapping_add(1)) {
+                    t.snd_max = seq.wrapping_add(1);
+                }
+                self.tcp_segment(id, ACK | PSH, seq, 0, 1);
                 continue;
             }
             if t.deadline == 0 || now < t.deadline {
@@ -629,7 +814,12 @@ impl Stack {
             }
             t.retries += 1;
             counters::TCP_RETRANSMITS.inc();
-            if t.retries > MAX_RETRIES {
+            let limit = if t.state == State::SynReceived {
+                SYN_ACK_RETRIES
+            } else {
+                MAX_RETRIES
+            };
+            if t.retries > limit {
                 counters::TCP_TIMEOUTS.inc();
                 t.error = Some(Errno::TimedOut);
                 t.state = State::Closed;
@@ -680,15 +870,24 @@ impl Stack {
     }
 
     pub fn tcp_unlisten(&mut self, port: u16) {
-        if let Some(q) = self.tcp.listeners.remove(&port) {
-            for id in q {
-                self.tcp_close(id);
-            }
+        if self.tcp.listeners.remove(&port).is_some() {
+            self.tcp
+                .conns
+                .retain(|_, t| t.lport != port || !t.awaiting_accept);
         }
     }
 
     pub fn tcp_accept(&mut self, port: u16) -> Option<ConnId> {
-        self.tcp.listeners.get_mut(&port)?.pop_front()
+        let q = self.tcp.listeners.get_mut(&port)?;
+        while let Some(id) = q.pop_front() {
+            if let Some(t) = self.tcp.conns.get_mut(&id)
+                && t.state != State::Closed
+            {
+                t.awaiting_accept = false;
+                return Some(id);
+            }
+        }
+        None
     }
 
     /// Queue data; returns how much was accepted (0 = buffer full, retry).

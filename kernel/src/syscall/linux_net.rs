@@ -335,7 +335,7 @@ fn rights(p: &Process, msg: u64) -> KResult<Vec<FileRef>> {
         let len = u64::from_le_bytes(c[off..off + 8].try_into().unwrap()) as usize;
         let level = u32::from_le_bytes(c[off + 8..off + 12].try_into().unwrap());
         let ty = u32::from_le_bytes(c[off + 12..off + 16].try_into().unwrap());
-        if len < 16 || off + len > clen {
+        if len < 16 || len > clen - off {
             return Err(Errno::Inval);
         }
         if level == SOL_SOCKET && ty == SCM_RIGHTS {
@@ -433,8 +433,7 @@ pub fn recvmsg(p: &Process, fd: u64, msg: u64, flags: u64) -> KResult<u64> {
     let (name, _, iov) = msghdr(msg)?;
     let total: usize = iov
         .iter()
-        .map(|v| v.1 as usize)
-        .sum::<usize>()
+        .fold(0usize, |n, v| n.saturating_add(v.1 as usize))
         .min(super::MAX_IO);
     let file = p.fd(fd)?;
     if flags & MSG_PEEK != 0 && !file.socket().is_some_and(|s| s.is_tcp()) {

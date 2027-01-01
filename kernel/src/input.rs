@@ -216,15 +216,15 @@ pub fn push(mut e: Event) {
         && last.b.signum() * e.b.signum() >= 0
         && last.c.signum() * e.c.signum() >= 0
     {
-        last.b += e.b;
-        last.c += e.c;
+        last.b = last.b.saturating_add(e.b);
+        last.c = last.c.saturating_add(e.c);
         return;
     }
     if e.kind == KIND_WHEEL
         && let Some((last, _)) = q.back_mut()
         && last.kind == KIND_WHEEL
     {
-        last.c += e.c;
+        last.c = last.c.saturating_add(e.c);
         return;
     }
     let empty = q.is_empty();

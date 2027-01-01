@@ -72,7 +72,7 @@ def tour():
     high = min(597, max(400, area - 71)) + 47
     top = 40 + max((area - high) // 2, min(22, area - high))
     ended = "program ended in System Monitor: "
-    t.keys("busybox yes > /dev/null\n")
+    t.keys("/bin/p3test spin\n")
     t.start("calculator")
     t.start("monitor")
     time.sleep(5)

@@ -176,7 +176,7 @@ pub fn parse(d: &[u8]) -> Result<Descriptor> {
                             if let (Some(a), Some(b)) = (usage_min, usage_max)
                                 && b >= a
                             {
-                                for u in a..=b.min(a + MAX_USAGES as u32) {
+                                for u in a..=b.min(a.saturating_add(MAX_USAGES as u32)) {
                                     list.push(u);
                                 }
                             }
@@ -371,9 +371,14 @@ impl Mouse {
     /// An absolute report's position on a `w` x `h` screen.
     pub fn scale(&self, r: &MouseReport, w: u32, h: u32) -> (i32, i32) {
         let f = |v: i32, a: &Field, n: u32| {
-            let span = (a.logical_max - a.logical_min) as i64;
-            let v = (v.clamp(a.logical_min, a.logical_max) - a.logical_min) as i64;
-            (v * (n.max(1) as i64 - 1) / span) as i32
+            let min = i64::from(a.logical_min);
+            let span = i64::from(a.logical_max) - min;
+            if span <= 0 {
+                return 0;
+            }
+            let v = i64::from(v.clamp(a.logical_min, a.logical_max)) - min;
+            let edge = n.saturating_sub(1).min(i32::MAX as u32);
+            (v * i64::from(edge) / span) as i32
         };
         (f(r.dx, &self.x, w), f(r.dy, &self.y, h))
     }

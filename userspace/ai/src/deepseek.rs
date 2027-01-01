@@ -36,7 +36,7 @@ const TOOLS: [(&str, &str); 12] = [
     ("delete", "PATH"),
     ("make_dir", "PATH"),
     ("system_info", "(none): memory and system status"),
-    ("processes", "(none): running programs"),
+    ("processes", "(none): process and thread counts only"),
     ("ping", "HOST"),
     ("http_get", "URL (http:// or https://)"),
     (

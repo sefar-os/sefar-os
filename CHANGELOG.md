@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.71.1: security (preview) — 2027-01-01
+
+Tested in QEMU, and started on a real laptop (Samsung, 2012) on 2027-01-01, where it runs well. Not confirmed there yet: renewing the Wi-Fi key over several hours, and a whole night. The browser and the display drivers are those of 0.71.0.
+
+- **Accounts:** the lists of people, passwords and administrators are written beside the old file and then take its name. If the power goes meanwhile, each is the old one or the new, whole. A damaged list is no longer mistaken for a first start, where whoever sits at the computer chooses the administrator's password.
+- **Passwords:** 200,000 PBKDF2 rounds for new ones; an older record is made stronger at the next login. A login takes about a second longer in QEMU.
+- **Network:** a packet waits for the address of its neighbour instead of being lost, so the first answer after a quiet minute no longer takes half a second. Neighbours are forgotten after a minute, so a replaced router is found again; answers nobody asked for are ignored. At most 64 half-open connections a port and 128 in all, the oldest going first.
+- **Programs:** the terminal signals only its own processes, `wait` only takes a program's own children, lengths given by programs are checked before they are rounded, and what a permission request shows cannot hide its text.
+- **Devices and files:** short USB descriptors, endless FAT folders and forged Wi-Fi renewal messages are refused.
+- **Time:** two time servers must agree, unless only one is set.
+- The TLS client asks for ChaCha20-Poly1305 first.
+- Tests: `test-accounts-power.py` puts the disk together as it is after each write; `test-tcp.rs` runs the TCP state machine against a peer in memory.
+- Known gap, older than this version: native C programs have no `sigpending`; the step of `c-signals` that asks for it fails.
+
 ## 0.71.0: smooth edges and the rest of WebGL 1 on the graphics card (preview) — 2026-12-29
 
 Tested on models of both cards and in QEMU. It was installed on one real computer the same day and runs well there; what the card draws with it has not been measured yet. It holds everything the versions below brought since 0.61.0.

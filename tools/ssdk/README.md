@@ -28,8 +28,13 @@ This folder:
 ```sh
 ssdk new hello                    # the folder hello/, a window with a button
 cd hello
-ssdk build                        # out/hello
+ssdk build                        # out/hello, the program
+ssdk package                      # out/hello.sr, the signed app to install
 ```
+
+The first `ssdk package` makes your developer key in
+`~/.sefar/developer.key`. Keep a copy of it and show it to nobody: an update
+of your app must be signed with the same key.
 
 `ssdk new NAME --id org.example.NAME` sets the app's id: unique to it, the
 reverse of a domain name of yours. The app's folder holds:
@@ -76,14 +81,23 @@ for choosing a file:
 
 ## Trying it
 
-Copy `out/hello` to the `SEFAR` partition of a Sefar OS drive (it is `/disk`
-on Sefar OS), then type `/disk/hello` in the Terminal. Installing an app by
-double-click, from a signed `.sr` file, comes next.
+Copy `out/hello.sr` to the `SEFAR` partition of a Sefar OS drive (it is
+`/disk` on Sefar OS) and double-click it in Files. A sheet shows the app's
+name, its developer and the key that signed it, and asks before installing.
+Without a desktop, type `app install /disk/hello.sr`.
 
-Licences: MIT or Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); your apps may
+To try the program without installing it, copy `out/hello` there and type
+`/disk/hello` in the Terminal.
+
+The full guide: <https://sefar-os.org/en/sdk/first-app/>.
+
+## Licences
+
+MIT or Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); your apps may
 have any licence. The program `bin/ssdk` also contains the crates `package`,
 `system-update` and `tls` of Sefar OS, which are under the MPL-2.0
-(https://mozilla.org/MPL/2.0/); their source is in the Sefar OS repository.
+(https://mozilla.org/MPL/2.0/); their source is in the Sefar OS repository,
+<https://github.com/sefar-os/sefar-os>, in the folder `crates`.
 The fonts in
 `gui/fonts`: Readex Pro, under the SIL Open Font License (`OFL.txt`), and
 Spleen 8x16, under the BSD 2-clause licence (`LICENSE-spleen`).

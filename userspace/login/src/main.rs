@@ -50,6 +50,15 @@ fn authenticate(name: &str) -> Option<User> {
         && u.uid == 0
         && !list.iter().any(|h| h.name == "root")
     {
+        // Not to be mistaken for a first start: whoever sits here would
+        // become the administrator.
+        if list.is_empty() && users::is_kept(users::SHADOW) {
+            print!(
+                "The password file {} is damaged. To choose new passwords, delete it from another system.\n",
+                users::SHADOW
+            );
+            return None;
+        }
         return first_password(u, &mut list).then(|| u.clone());
     }
     print!("Password: ");
@@ -62,7 +71,12 @@ fn authenticate(name: &str) -> Option<User> {
             false
         }
     };
-    if ok { user } else { None }
+    if ok && user.is_some() {
+        users::upgrade_hash(entry.as_ref()?, &pw);
+        user
+    } else {
+        None
+    }
 }
 
 fn first_password(u: &User, list: &mut alloc::vec::Vec<Hash>) -> bool {

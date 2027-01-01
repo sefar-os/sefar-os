@@ -159,16 +159,26 @@ impl Stack {
                 self.dhcp_send(3, Some((r.yiaddr, server)));
                 self.dhcp.as_mut().unwrap().next_send = now + RETRY_TICKS;
             }
-            (State::Requesting { .. } | State::Bound { .. }, 5) => {
+            (State::Requesting { offered, server }, 5) => {
+                if r.yiaddr != offered || offered == 0 || (server != 0 && r.server != Some(server))
+                {
+                    return;
+                }
                 let old = super::config();
+                let mask = r.mask.unwrap_or(0xFFFF_FF00);
+                if mask == 0 || mask.leading_ones() != mask.count_ones() {
+                    return;
+                }
+                // A renewal may name the same gateway IP on a new device.
+                self.forget_neighbours();
                 let c = Config {
                     ip: r.yiaddr,
-                    mask: r.mask.unwrap_or(0xFFFF_FF00),
+                    mask,
                     gateway: r.router.unwrap_or(old.gateway),
                     dns: r.dns.unwrap_or(old.dns),
                 };
                 let lease = r.lease.unwrap_or(3600).max(60) as u64;
-                let first = !matches!(d.state, State::Bound { .. });
+                let first = old.ip != offered;
                 set_config(c);
                 self.dhcp.as_mut().unwrap().state = State::Bound {
                     renew_at: now + lease * 100 / 2,
@@ -203,7 +213,7 @@ impl Stack {
         if mac != self.mac || network != self.network {
             self.mac = mac;
             self.network = network;
-            self.arp.clear();
+            self.forget_neighbours();
             if let Some(d) = self.dhcp.as_mut() {
                 d.state = State::Selecting;
                 d.tries = 0;
@@ -216,6 +226,7 @@ impl Stack {
         }
         let link = self.dev.link();
         if link != self.link {
+            self.forget_neighbours();
             if self.link.is_some() || link == Some(false) {
                 crate::kprintln!(
                     "[net] link {}",
@@ -237,6 +248,7 @@ impl Stack {
             State::Bound { renew_at } if now >= renew_at => {
                 let c = super::config();
                 let d = self.dhcp.as_mut().unwrap();
+                d.xid = crate::random::u32();
                 d.state = State::Requesting {
                     offered: c.ip,
                     server: 0,

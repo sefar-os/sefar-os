@@ -170,6 +170,7 @@ pub fn renamed(old: &str, new: &str) {
     }
     let mut t = TABLE.lock();
     let (a_in, b_in) = (alloc::format!("{}/", a), alloc::format!("{}/", b));
+    let before = t.len();
     t.retain(|p, _| *p != b && !p.starts_with(&b_in));
     let moved: alloc::vec::Vec<(String, (u32, u16))> = t
         .iter()
@@ -177,8 +178,12 @@ pub fn renamed(old: &str, new: &str) {
         .map(|(p, v)| (alloc::format!("{}{}", b, &p[a.len()..]), *v))
         .collect();
     t.retain(|p, _| *p != a && !p.starts_with(&a_in));
+    let changed = t.len() != before || !moved.is_empty();
     t.extend(moved);
-    save(&t);
+    // Not for nothing: the file is written in place.
+    if changed {
+        save(&t);
+    }
 }
 
 /// `new` is a second name of the file `old`: it gets the same owner and

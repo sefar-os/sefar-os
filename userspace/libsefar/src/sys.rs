@@ -129,6 +129,7 @@ impl Errno {
             3 => "no such process",
             4 => "interrupted",
             5 => "I/O error",
+            7 => "argument or directory too large",
             8 => "not an executable",
             9 => "bad file descriptor",
             10 => "no such process",
@@ -792,13 +793,17 @@ pub fn clock() -> (i64, u32, i64) {
 /// The PCI devices found at boot, one per line:
 /// `bus:dev.fn vendor:device class subclass` (hex).
 pub fn pci_list() -> String {
+    try_pci_list().unwrap_or_default()
+}
+
+pub fn try_pci_list() -> Result<String> {
     let mut buf = alloc::vec![0u8; 16384];
-    let n = syscall(
+    let n = check(syscall(
         nr::PCI_LIST,
         [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0],
-    );
+    ))?;
     buf.truncate((n as usize).min(buf.len()));
-    String::from_utf8_lossy(&buf).into_owned()
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn wifi_text(op: u64) -> Result<String> {

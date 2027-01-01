@@ -31,6 +31,8 @@ const ATTR_VOLUME: u8 = 0x08;
 const ATTR_DIR: u8 = 0x10;
 const ATTR_ARCHIVE: u8 = 0x20;
 const ATTR_LFN: u8 = 0x0F;
+const MAX_DIR_SECTORS: usize = 65_536 / (SECTOR / 32);
+const MAX_LFN_SLOTS: usize = 255usize.div_ceil(13);
 const EOC: u32 = 0x0FFF_FFF8;
 /// Sectors kept in the cache (2 MiB).
 const CACHE_SECTORS: usize = 4096;
@@ -261,12 +263,20 @@ impl Inner {
 
     /// Cluster chain starting at `first` (empty for 0). Bounded.
     fn chain(&mut self, first: u32) -> KResult<Vec<u32>> {
+        self.bounded_chain(first, self.clusters as usize)
+    }
+
+    fn bounded_chain(&mut self, first: u32, limit: usize) -> KResult<Vec<u32>> {
         let (mut out, mut held) = (Vec::new(), None);
         let mut c = first;
         while c != 0 && c < EOC {
-            if !self.valid(c) || out.len() > self.clusters as usize {
+            if !self.valid(c) || out.len() >= self.clusters as usize {
                 return Err(Errno::Io); // corrupt chain or loop
             }
+            if out.len() >= limit {
+                return Err(Errno::TooBig);
+            }
+            out.try_reserve(1).map_err(|_| Errno::NoMem)?;
             out.push(c);
             c = self.fat_walk(&mut held, c)?;
         }
@@ -466,7 +476,11 @@ impl Inner {
     /// All sectors of a directory, in order.
     fn dir_sectors(&mut self, first: u32) -> KResult<Vec<u64>> {
         let mut out = Vec::new();
-        for c in self.chain(first)? {
+        // Bound the chain itself before expanding clusters into sectors.
+        let chain = self.bounded_chain(first, MAX_DIR_SECTORS / self.spc as usize)?;
+        out.try_reserve_exact(chain.len() * self.spc as usize)
+            .map_err(|_| Errno::NoMem)?;
+        for c in chain {
             let lba = self.cluster_lba(c);
             out.extend(lba..lba + self.spc);
         }
@@ -492,6 +506,9 @@ impl Inner {
                 }
                 let attr = e[11];
                 if attr & 0x3F == ATTR_LFN {
+                    if lfn.len() >= MAX_LFN_SLOTS {
+                        return Err(Errno::Io);
+                    }
                     let mut chars = [0u16; 13];
                     for (i, o) in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]
                         .iter()
@@ -510,6 +527,7 @@ impl Inner {
                     continue;
                 }
                 let name = long.unwrap_or_else(|| short_name(&sfn, e[12]));
+                out.try_reserve(1).map_err(|_| Errno::NoMem)?;
                 out.push(Entry {
                     name,
                     attr,
@@ -582,7 +600,12 @@ impl Inner {
                 }
             }
             // No room: append a zeroed cluster and try again.
-            let last = *self.chain(dir)?.last().ok_or(Errno::Io)?;
+            let limit = MAX_DIR_SECTORS / self.spc as usize;
+            let chain = self.bounded_chain(dir, limit)?;
+            if chain.len() == limit {
+                return Err(Errno::NoSpc);
+            }
+            let last = *chain.last().ok_or(Errno::Io)?;
             self.alloc(Some(last))?;
         }
     }

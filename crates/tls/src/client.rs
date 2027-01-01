@@ -394,7 +394,9 @@ impl<'v> Client<'v> {
             &[&self.session_id[..], b"client random"].concat(),
         ));
         put(&mut b, 1, &self.session_id);
-        put(&mut b, 2, &[0x13, 0x01, 0x13, 0x02, 0x13, 0x03]);
+        // ChaCha20-Poly1305 first: AES here is a table lookup, which is not
+        // constant time (aead.rs).
+        put(&mut b, 2, &[0x13, 0x03, 0x13, 0x01, 0x13, 0x02]);
         put(&mut b, 1, &[0]);
         let mut ext = Vec::new();
         let mut add = |kind: u16, data: &[u8]| {

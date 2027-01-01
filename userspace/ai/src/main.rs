@@ -156,7 +156,7 @@ impl Step {
             Step::Delete(p) => format!("delete {}", clean(p)),
             Step::MakeDir(p) => format!("create the directory {}", clean(p)),
             Step::SystemInfo => "show memory and system status".into(),
-            Step::Processes => "list running threads".into(),
+            Step::Processes => "count processes and threads".into(),
             Step::Ping(h) => format!("ping {}", clean(h)),
             Step::HttpGet(u) => format!("download {}", clean(u)),
             Step::Run { program, args } => {
@@ -628,7 +628,13 @@ fn execute(step: &Step) -> Result<String, String> {
                 s.processes
             ))
         }
-        Step::Processes => os::ps().map_err(e),
+        Step::Processes => {
+            let s = os::sysinfo();
+            Ok(format!(
+                "  {} processes, {} threads (names private)\n",
+                s.processes, s.threads
+            ))
+        }
         Step::Ping(h) => {
             let ip = resolve(h).map_err(e)?;
             os::ping(ip, 1, 2000)

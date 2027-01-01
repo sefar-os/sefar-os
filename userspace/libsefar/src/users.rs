@@ -17,8 +17,10 @@ use alloc::vec::Vec;
 
 pub const PASSWD: &str = "/disk/passwd";
 pub const SHADOW: &str = "/disk/shadow";
-/// PBKDF2 rounds for new hashes (stored per entry, so it can be raised).
-pub const ITERATIONS: u32 = 20_000;
+/// PBKDF2 rounds for new hashes (stored per entry, so it can be raised; an
+/// older hash is made again at the next login, `upgrade_hash`). No fewer
+/// than the vault's: this hash must not be the cheaper way to the password.
+pub const ITERATIONS: u32 = 200_000;
 
 #[derive(Clone, Debug)]
 pub struct User {
@@ -33,6 +35,70 @@ pub struct Hash {
     pub iterations: u32,
     pub salt: Vec<u8>,
     pub hash: Vec<u8>,
+}
+
+/// What the file at `path` holds, whole: a read that fails is an error here,
+/// not the end of the file.
+fn read_whole(path: &str) -> crate::Result<String> {
+    let fd = open(path, o::READ)?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1024];
+    let r = loop {
+        match read(fd, &mut buf) {
+            Ok(0) => break Ok(()),
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = close(fd);
+    r.map(|()| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Has one of the account files ever been saved? Yes too if the disk does not
+/// answer: only a file that is not there may be made anew by whoever sits at
+/// the computer.
+pub fn is_kept(path: &str) -> bool {
+    !matches!(crate::stat(path), Err(crate::Errno(2)))
+}
+
+/// Put `text` in `path`, one of the account files. It is written beside it
+/// first and then takes its name, so the file is whole whatever happens, the
+/// old one or the new: also if the power goes meanwhile
+/// (`scripts/test-accounts-power.py`). The kernel guards the name of the new
+/// one as it does the file's own (`ROOT_ONLY` in its process.rs).
+pub fn save_accounts(path: &str, text: &str) -> crate::Result<()> {
+    let missing = crate::Errno(2);
+    let now = match read_whole(path) {
+        Ok(t) => Some(t),
+        Err(e) if e == missing => None,
+        // What cannot be read now is not written over.
+        Err(e) => return Err(e),
+    };
+    let new = alloc::format!("{path}.new");
+    match read_whole(&new) {
+        // The power went while it took the name: on FAT both names may lead
+        // to the same clusters, and deleting one would free the other's.
+        Ok(left) if now.as_ref() == Some(&left) => crate::rename_over(&new, path)?,
+        Err(e) if e == missing => {}
+        _ => crate::unlink(&new)?,
+    }
+    let put = |at: &str| {
+        write_file(at, text)?;
+        flush(at)
+    };
+    if let Err(e) = put(&new).and_then(|()| crate::rename_over(&new, path)) {
+        let _ = crate::unlink(&new);
+        return Err(e);
+    }
+    flush(path)
+}
+
+/// Wait until the disk has what was written to `path`.
+fn flush(path: &str) -> crate::Result<()> {
+    let fd = open(path, o::READ)?;
+    let r = crate::fsync(fd);
+    let _ = close(fd);
+    r
 }
 
 pub fn read_file(path: &str) -> Option<String> {
@@ -92,11 +158,18 @@ fn fields(text: &str) -> impl Iterator<Item = Vec<&str>> {
         .map(|l| l.split(':').collect::<Vec<_>>())
 }
 
+/// The accounts; root's alone (`/etc/passwd`) when `/disk/passwd` is not there
+/// or names nobody.
 pub fn users() -> Vec<User> {
-    let text = read_file(PASSWD)
-        .or_else(|| read_file("/etc/passwd"))
-        .unwrap_or_default();
-    fields(&text)
+    let kept = read_whole(PASSWD).map(|t| parse_users(&t));
+    match kept {
+        Ok(list) if !list.is_empty() => list,
+        _ => parse_users(&read_file("/etc/passwd").unwrap_or_default()),
+    }
+}
+
+fn parse_users(text: &str) -> Vec<User> {
+    fields(text)
         .filter_map(|f| {
             // Linux form: name:x:uid:gid:info:home:shell.
             let (uid, home) = if f.len() >= 7 {
@@ -151,16 +224,22 @@ pub fn make_home(u: &User) {
     }
 }
 
-/// Add user `name` to /disk/passwd: the next free uid from 1000, home
-/// `/data/users/NAME` (made when they first log in). Root only.
-pub fn add_user(name: &str) -> Result<User, &'static str> {
+/// The accounts there are, if `name` may become another.
+pub fn may_add(name: &str) -> Result<Vec<User>, &'static str> {
     if !valid_name(name) {
         return Err("bad user name (use a-z, 0-9, _)");
     }
-    let mut list = users();
+    let list = users();
     if list.iter().any(|u| u.name == name) {
         return Err("that user already exists");
     }
+    Ok(list)
+}
+
+/// Add user `name` to /disk/passwd: the next free uid from 1000, home
+/// `/data/users/NAME` (made when they first log in). Root only.
+pub fn add_user(name: &str) -> Result<User, &'static str> {
+    let mut list = may_add(name)?;
     let uid = list
         .iter()
         .map(|u| u.uid)
@@ -177,7 +256,7 @@ pub fn add_user(name: &str) -> Result<User, &'static str> {
         .iter()
         .map(|u| alloc::format!("{}:{}:{}\n", u.name, u.uid, u.home))
         .collect();
-    write_file(PASSWD, &text).map_err(|_| "cannot write /disk/passwd")?;
+    save_accounts(PASSWD, &text).map_err(|_| "cannot write /disk/passwd")?;
     Ok(user)
 }
 
@@ -201,7 +280,7 @@ pub fn add_admin(name: &str) -> crate::Result<()> {
     }
     text.push_str(name);
     text.push('\n');
-    write_file(ADMINS, &text)
+    save_accounts(ADMINS, &text)
 }
 
 pub fn find(name: &str) -> Option<User> {
@@ -229,7 +308,7 @@ pub fn parse_shadow(text: &str) -> Vec<Hash> {
 }
 
 pub fn shadow() -> Vec<Hash> {
-    parse_shadow(&read_file(SHADOW).unwrap_or_default())
+    parse_shadow(&read_whole(SHADOW).unwrap_or_default())
 }
 
 pub fn make_hash(name: &str, password: &str) -> Hash {
@@ -267,8 +346,40 @@ impl Hash {
 pub fn save_hash(list: &mut Vec<Hash>, h: Hash) -> crate::Result<()> {
     list.retain(|x| x.name != h.name);
     list.push(h);
+    save_hashes(list)
+}
+
+/// Write the whole list to the disk.
+pub fn save_hashes(list: &[Hash]) -> crate::Result<()> {
     let text: String = list.iter().map(Hash::line).collect();
-    write_file(SHADOW, &text)
+    save_accounts(SHADOW, &text)
+}
+
+/// Called only with the record that authenticated this login. Avoid a second
+/// read on normal logins. Never reserialize or drop unrelated shadow lines.
+pub fn upgrade_hash(verified: &Hash, password: &str) {
+    if verified.iterations >= ITERATIONS {
+        return;
+    }
+    let name = &verified.name;
+    let replacement = make_hash(name, password).line();
+    // Recheck after the expensive derivation in case passwd has changed it.
+    let Ok(text) = read_whole(SHADOW) else {
+        return;
+    };
+    let old = verified.line();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line == old {
+            let mut updated = text;
+            updated.replace_range(offset..offset + old.len(), &replacement);
+            if save_accounts(SHADOW, &updated).is_ok() {
+                crate::audit(&alloc::format!("password hash of {} made stronger", name));
+            }
+            return;
+        }
+        offset += line.len();
+    }
 }
 
 /// Read a line from stdin; `echo` = show what is typed (off for passwords).

@@ -91,7 +91,7 @@ fn set_admin(name: &str, on: bool) -> os::Result<()> {
         .filter(|l| l.trim() != name && !l.trim().is_empty())
         .map(|l| format!("{}\n", l.trim()))
         .collect();
-    users::write_file(users::ADMINS, &text)
+    users::save_accounts(users::ADMINS, &text)
 }
 
 fn remove_account(name: &str, home: bool) -> Result<(), &'static str> {
@@ -104,13 +104,10 @@ fn remove_account(name: &str, home: bool) -> Result<(), &'static str> {
         .filter(|x| x.name != name)
         .map(|x| format!("{}:{}:{}\n", x.name, x.uid, x.home))
         .collect();
-    users::write_file(users::PASSWD, &rest).map_err(|_| "cannot write /disk/passwd")?;
-    let shadow: String = users::shadow()
-        .iter()
-        .filter(|h| h.name != name)
-        .map(users::Hash::line)
-        .collect();
-    users::write_file(users::SHADOW, &shadow).map_err(|_| "cannot write /disk/shadow")?;
+    users::save_accounts(users::PASSWD, &rest).map_err(|_| "cannot write /disk/passwd")?;
+    let mut shadow = users::shadow();
+    shadow.retain(|h| h.name != name);
+    users::save_hashes(&shadow).map_err(|_| "cannot write /disk/shadow")?;
     if users::valid_name(name) {
         let _ = os::unlink(&format!("/disk/.avatar-{}", name));
         crate::vault::forget(name);

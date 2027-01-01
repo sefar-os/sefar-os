@@ -90,10 +90,32 @@ pub struct Stats {
     pub rx_dropped: u64,
 }
 
+const ARP_LIFETIME_US: u64 = 60_000_000;
+/// How long a neighbour has to answer our question.
+const ARP_WAIT_US: u64 = 2_000_000;
+/// Packets kept while their neighbour is being asked for, of all neighbours
+/// together (48 KiB at most): the oldest goes first.
+const MAX_HELD: usize = 32;
+
+/// A packet whose next hop has not answered yet (RFC 1122, 2.3.2.2).
+struct Held {
+    hop: u32,
+    until: u64,
+    packet: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct Neighbour {
+    mac: [u8; 6],
+    expires: u64,
+}
+
 pub struct Stack {
     dev: Arc<dyn NetDevice>,
     pub mac: [u8; 6],
-    arp: BTreeMap<u32, [u8; 6]>,
+    arp: BTreeMap<u32, Neighbour>,
+    arp_pending: BTreeMap<u32, u64>,
+    held: VecDeque<Held>,
     ip_id: u16,
     /// (id, seq) -> time (us) when the echo reply arrived.
     pings: BTreeMap<(u16, u16), Option<u64>>,
@@ -198,6 +220,8 @@ fn new_stack(dev: Arc<dyn NetDevice>) -> Stack {
         dev,
         mac,
         arp: BTreeMap::new(),
+        arp_pending: BTreeMap::new(),
+        held: VecDeque::new(),
         ip_id: 1,
         pings: BTreeMap::new(),
         udp: BTreeMap::new(),
@@ -261,6 +285,7 @@ pub fn reconfigure() {
         }); // no address until leased
         with(|s| {
             s.arp.clear();
+            s.arp_pending.clear();
             s.dhcp = Some(dhcp::Dhcp::new(hostname()));
             Ok(())
         })
@@ -271,6 +296,7 @@ pub fn reconfigure() {
         // Under the stack's lock: an answer to DHCP that comes now is late.
         with(|s| {
             s.arp.clear();
+            s.arp_pending.clear();
             s.dhcp = None;
             set_config(c);
             Ok(())
@@ -381,6 +407,10 @@ impl Stack {
         }
     }
 
+    fn neighbour(&self, ip: u32, now: u64) -> Option<[u8; 6]> {
+        self.arp.get(&ip).filter(|n| now < n.expires).map(|n| n.mac)
+    }
+
     fn send_arp(&mut self, op: u16, target_mac: [u8; 6], target_ip: u32) -> KResult<()> {
         let mut p = Vec::with_capacity(28);
         p.extend_from_slice(&[0, 1, 8, 0, 6, 4]); // Ethernet / IPv4
@@ -390,11 +420,31 @@ impl Stack {
         p.extend_from_slice(&target_mac);
         p.extend_from_slice(&target_ip.to_be_bytes());
         let dst = if op == 1 { BROADCAST } else { target_mac };
-        self.send_frame(dst, ETH_ARP, &p)
+        self.send_frame(dst, ETH_ARP, &p)?;
+        if op == 1 {
+            let now = crate::time::now_us();
+            self.arp_pending.retain(|_, until| *until >= now);
+            if self.arp_pending.len() >= 128
+                && !self.arp_pending.contains_key(&target_ip)
+                && let Some((&oldest, _)) = self.arp_pending.iter().min_by_key(|(_, until)| **until)
+            {
+                self.arp_pending.remove(&oldest);
+            }
+            self.arp_pending
+                .insert(target_ip, now.saturating_add(ARP_WAIT_US));
+        }
+        Ok(())
     }
 
-    /// Send an IPv4 packet. If the next hop's MAC is unknown, an ARP request
-    /// is sent and `EHOSTUNREACH` returned (callers retry or rely on TCP).
+    /// Forget who the neighbours are, and what waits for them.
+    fn forget_neighbours(&mut self) {
+        self.arp.clear();
+        self.arp_pending.clear();
+        self.held.clear();
+    }
+
+    /// Send an IPv4 packet. If the next hop's MAC is unknown, it is asked for
+    /// and the packet goes out when the answer comes (`handle_arp`).
     pub fn send_ip(&mut self, dst: u32, proto: u8, payload: &[u8]) -> KResult<()> {
         if payload.len() > crate::drivers::virtio_net::MTU - 20 {
             return Err(Errno::Inval);
@@ -405,11 +455,16 @@ impl Stack {
         let mac = if loopback {
             Some(self.mac)
         } else {
-            self.arp.get(&hop).copied()
-        };
-        let Some(mac) = mac else {
-            self.send_arp(1, [0; 6], hop)?;
-            return Err(Errno::HostUnreach);
+            let now = crate::time::now_us();
+            let cached = self.arp.get(&hop).copied().filter(|n| now < n.expires);
+            // Refresh a busy route before it expires. Never extend its life
+            // just because it was used, and never probe on every packet.
+            if cached.is_some_and(|n| n.expires - now < 10_000_000)
+                && self.arp_pending.get(&hop).is_none_or(|until| *until < now)
+            {
+                let _ = self.send_arp(1, [0; 6], hop);
+            }
+            cached.map(|n| n.mac)
         };
         let mut h = [0u8; 20];
         h[0] = 0x45;
@@ -433,6 +488,18 @@ impl Stack {
             NETD.wake_all();
             return Ok(());
         }
+        let Some(mac) = mac else {
+            self.send_arp(1, [0; 6], hop)?;
+            if self.held.len() >= MAX_HELD {
+                self.held.pop_front();
+            }
+            self.held.push_back(Held {
+                hop,
+                until: crate::time::now_us().saturating_add(ARP_WAIT_US),
+                packet: pkt,
+            });
+            return Ok(());
+        };
         self.send_frame(mac, ETH_IPV4, &pkt)
     }
 
@@ -447,13 +514,13 @@ impl Stack {
         }
         let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
         match be16(f, 12) {
-            ETH_ARP => self.handle_arp(&f[14..]),
+            ETH_ARP => self.handle_arp(src_mac, &f[14..]),
             ETH_IPV4 => self.handle_ip(src_mac, &f[14..]),
             _ => {}
         }
     }
 
-    fn handle_arp(&mut self, p: &[u8]) {
+    fn handle_arp(&mut self, src_mac: [u8; 6], p: &[u8]) {
         if p.len() < 28 || be16(p, 0) != 1 || be16(p, 2) != ETH_IPV4 || p[4] != 6 || p[5] != 4 {
             return;
         }
@@ -461,11 +528,60 @@ impl Stack {
         let sha: [u8; 6] = p[8..14].try_into().unwrap();
         let spa = be32(p, 14);
         let tpa = be32(p, 24);
-        if spa & config().mask == config().ip & config().mask {
-            self.arp.insert(spa, sha);
+        let cfg = config();
+        if tpa != cfg.ip || sha != src_mac || sha[0] & 1 != 0 || sha == [0; 6] {
+            return;
         }
-        if op == 1 && tpa == config().ip {
+        let now = crate::time::now_us();
+        let local = cfg.ip != 0
+            && spa != 0
+            && spa != cfg.ip
+            && spa & cfg.mask == cfg.ip & cfg.mask
+            && spa | cfg.mask != u32::MAX;
+        if op == 2
+            && p[18..24] == self.mac
+            && local
+            && self
+                .arp_pending
+                .remove(&spa)
+                .is_some_and(|until| until >= crate::time::now_us())
+        {
+            if self.arp.len() >= 256
+                && !self.arp.contains_key(&spa)
+                && let Some(victim) = self
+                    .arp
+                    .iter()
+                    .filter(|(ip, _)| **ip != cfg.gateway)
+                    .min_by_key(|(_, n)| n.expires)
+                    .map(|(&ip, _)| ip)
+            {
+                self.arp.remove(&victim);
+            }
+            self.arp.insert(
+                spa,
+                Neighbour {
+                    mac: sha,
+                    expires: now.saturating_add(ARP_LIFETIME_US),
+                },
+            );
+            for h in core::mem::take(&mut self.held) {
+                if h.hop != spa {
+                    self.held.push_back(h);
+                } else if now < h.until && h.packet[12..16] == cfg.ip.to_be_bytes() {
+                    let _ = self.send_frame(sha, ETH_IPV4, &h.packet);
+                }
+            }
+        }
+        if op == 1 {
             let _ = self.send_arp(2, sha, spa);
+            // Resolve in parallel with the peer, before the first data packet.
+            // A request alone cannot install or replace a neighbour.
+            if local
+                && self.neighbour(spa, now).is_none()
+                && self.arp_pending.get(&spa).is_none_or(|until| *until < now)
+            {
+                let _ = self.send_arp(1, [0; 6], spa);
+            }
         }
     }
 
@@ -636,7 +752,11 @@ impl Stack {
     }
 
     pub fn arp_known(&self, ip: u32) -> bool {
-        ip == config().ip || ip >> 24 == 127 || self.arp.contains_key(&self.next_hop(ip))
+        ip == config().ip
+            || ip >> 24 == 127
+            || self
+                .neighbour(self.next_hop(ip), crate::time::now_us())
+                .is_some()
     }
 
     pub fn arp_request(&mut self, ip: u32) {
@@ -701,6 +821,90 @@ pub fn ping(dst: u32, id: u16, seq: u16, timeout_ms: u64) -> KResult<u64> {
 
 /// Feed a raw Ethernet frame to the stack as if it had been received
 /// (tests: packets "from the network" without an external peer).
+#[cfg(feature = "ktest")]
+pub fn test_neighbours() {
+    static SENT: crate::sync::SpinLock<Vec<Vec<u8>>> = crate::sync::SpinLock::new(Vec::new());
+    struct TestNic;
+    impl NetDevice for TestNic {
+        fn mac(&self) -> [u8; 6] {
+            [2, 0, 0, 0, 0, 1]
+        }
+        fn send(&self, f: &[u8]) -> KResult<()> {
+            SENT.lock().push(f.to_vec());
+            Ok(())
+        }
+        fn recv(&self) -> Option<Vec<u8>> {
+            None
+        }
+        fn link(&self) -> Option<bool> {
+            Some(true)
+        }
+    }
+    let mut s = new_stack(Arc::new(TestNic));
+    let ours = config().ip;
+    let peer = ours ^ 2;
+    let mac = [2, 0, 0, 0, 0, 2];
+    let mut a = [0u8; 28];
+    a[..8].copy_from_slice(&[0, 1, 8, 0, 6, 4, 0, 1]);
+    a[8..14].copy_from_slice(&mac);
+    a[14..18].copy_from_slice(&peer.to_be_bytes());
+    a[24..].copy_from_slice(&ours.to_be_bytes());
+    s.handle_arp(mac, &a);
+    assert_eq!(s.stats.tx_frames, 2);
+    assert!(s.arp_pending.contains_key(&peer) && !s.arp.contains_key(&peer));
+    a[7] = 2;
+    a[18..24].copy_from_slice(&s.mac);
+    s.handle_arp(mac, &a);
+    let expiry = s.arp[&peer].expires;
+    assert_eq!(s.neighbour(peer, expiry - 1), Some(mac));
+    assert_eq!(s.neighbour(peer, expiry), None);
+
+    // What is said to a neighbour not known (any more) waits for the answer
+    // and goes out once, to the address that answered.
+    let say = |s: &mut Stack, to: u32, text: &[u8]| s.send_ip(to, PROTO_UDP, text);
+    s.arp.clear();
+    let other = ours ^ 3;
+    SENT.lock().clear();
+    say(&mut s, peer, b"first").unwrap();
+    say(&mut s, other, b"not theirs").unwrap();
+    say(&mut s, peer, b"second").unwrap();
+    assert!(SENT.lock().iter().all(|f| be16(f, 12) == ETH_ARP));
+    SENT.lock().clear();
+    s.handle_arp(mac, &a);
+    s.handle_arp(mac, &a); // an answer nobody asked for
+    let sent = core::mem::take(&mut *SENT.lock());
+    assert_eq!(sent.len(), 2);
+    for (f, text) in sent.iter().zip([&b"first"[..], b"second"]) {
+        assert!(f[..6] == mac && be16(f, 12) == ETH_IPV4 && f[34..].starts_with(text));
+        assert_eq!(be32(f, 30), peer);
+    }
+    assert_eq!(s.held.len(), 1);
+    // Too late, or our own address is another by now: it does not go out.
+    for spoil in [0, 1] {
+        s.arp.clear();
+        say(&mut s, peer, b"late").unwrap();
+        let h = s.held.back_mut().unwrap();
+        if spoil == 0 {
+            h.until = 0;
+        } else {
+            h.packet[15] ^= 1;
+        }
+        SENT.lock().clear();
+        s.handle_arp(mac, &a);
+        assert!(SENT.lock().is_empty() && s.held.len() == 1);
+    }
+    // However many are spoken to, no more than so many packets wait.
+    for i in 0..200u32 {
+        let _ = say(&mut s, ours ^ (4 + i % 100), &[0; 1400]);
+    }
+    assert_eq!(s.held.len(), MAX_HELD);
+
+    s.link = Some(false);
+    s.dhcp_timer(0);
+    assert!(s.arp.is_empty() && s.arp_pending.is_empty() && s.held.is_empty());
+    SENT.lock().clear();
+}
+
 #[cfg(feature = "ktest")]
 pub fn inject_frame(f: &[u8]) {
     let _ = with(|s| {

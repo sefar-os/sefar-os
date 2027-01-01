@@ -34,24 +34,35 @@ pub struct HidDescriptor {
 
 impl HidDescriptor {
     pub fn parse(b: &[u8]) -> Result<HidDescriptor> {
-        if b.len() < 30 {
+        let bytes = b.first_chunk::<30>().ok_or(Error::BadDevice)?;
+        let mut words = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes);
+        let mut next = || words.next().ok_or(Error::BadDevice);
+        let length = next()?;
+        let version = next()?;
+        let report_desc_len = next()?;
+        if length != 30 || version != 0x0100 || report_desc_len == 0 {
             return Err(Error::BadDevice);
         }
-        let w = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
-        // Length 30, version 1.00, a report descriptor.
-        if w(0) != 30 || w(2) != 0x0100 || w(4) == 0 {
-            return Err(Error::BadDevice);
-        }
+        let report_desc_reg = next()?;
+        let input_reg = next()?;
+        let max_input_len = next()?;
+        let output_reg = next()?;
+        let _max_output_len = next()?;
         let d = HidDescriptor {
-            report_desc_len: w(4),
-            report_desc_reg: w(6),
-            input_reg: w(8),
-            max_input_len: w(10),
-            output_reg: w(12),
-            command_reg: w(16),
-            data_reg: w(18),
-            vendor: w(20),
-            product: w(22),
+            report_desc_len,
+            report_desc_reg,
+            input_reg,
+            max_input_len,
+            output_reg,
+            command_reg: next()?,
+            data_reg: next()?,
+            vendor: next()?,
+            product: next()?,
         };
         if d.max_input_len < 2 || d.max_input_len > 4096 || d.report_desc_len > 8192 {
             return Err(Error::BadDevice);

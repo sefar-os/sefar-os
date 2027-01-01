@@ -60,17 +60,18 @@ impl FileObj for Shm {
     }
 }
 
-static NAMES: SpinLock<BTreeMap<String, Weak<Shm>>> = SpinLock::new(BTreeMap::new());
+static NAMES: SpinLock<BTreeMap<(u32, String), Weak<Shm>>> = SpinLock::new(BTreeMap::new());
 
 /// Open the region `name`, creating it with `size` bytes if it does not
 /// exist (an existing region keeps its size).
-pub fn open(name: &str, size: u64) -> KResult<Arc<Shm>> {
+pub fn open(uid: u32, name: &str, size: u64) -> KResult<Arc<Shm>> {
     if name.is_empty() || name.len() > 64 {
         return Err(Errno::Inval);
     }
+    let key = (uid, String::from(name));
     let mut names = NAMES.lock();
     names.retain(|_, w| w.strong_count() > 0);
-    if let Some(s) = names.get(name).and_then(Weak::upgrade) {
+    if let Some(s) = names.get(&key).and_then(Weak::upgrade) {
         return Ok(s);
     }
     if size == 0 || size > MAX_BYTES || names.len() >= MAX_NAMES {
@@ -91,7 +92,7 @@ pub fn open(name: &str, size: u64) -> KResult<Arc<Shm>> {
         }
     }
     let s = Arc::new(Shm::new(frames));
-    names.insert(String::from(name), Arc::downgrade(&s));
+    names.insert(key, Arc::downgrade(&s));
     Ok(s)
 }
 

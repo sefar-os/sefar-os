@@ -32,7 +32,7 @@ Paths are absolute UTF-8 strings passed as (pointer, length), at most 4096 bytes
 | 5 | `yield` | none | 0 | |
 | 6 | `sleep_ms` | `ms` | 0 | clamped to 1 hour |
 | 7 | `spawn` | `path, len, args, args_len, stdin, stdout` | pid | args: NUL-separated bytes (argv[0] first); stdin/stdout: a caller fd, or `u64::MAX` to inherit 0/1; stderr is always inherited |
-| 8 | `wait` | `pid, *code` | 0 | blocks until exit; writes an i64 exit code if `code` is non-null |
+| 8 | `wait` | `pid, *code` | 0 | direct children only (otherwise ECHILD). Writes an i64 exit code if `code` is non-null |
 | 9 | `stat` | `path, len, *out` | 0 | out = `{kind: u64 (1 file, 2 dir, 3 device), size: u64}` |
 | 10 | `readdir` | `path, len, buf, buf_len` | bytes | one line per entry: a kind char (`d`/`f`/`c`) followed by the name; `ERANGE` if the buffer is too small |
 | 11 | `pipe` | `*fds` | 0 | writes `[read_fd, write_fd]` as two u64 |
@@ -40,7 +40,7 @@ Paths are absolute UTF-8 strings passed as (pointer, length), at most 4096 bytes
 | 13 | `sysinfo` | `*out` | 0 | 7 × u64: uptime_ms, mem_total_kib, mem_free_kib, kernel_heap_used, threads, processes, cpus |
 | 14 | `unlink` | `path, len` | 0 | file or empty directory |
 | 15 | `mkdir` | `path, len` | 0 | |
-| 16 | `ps` | `buf, len` | bytes | thread table as text |
+| 16 | `ps` | `buf, len` | bytes | thread table as text, EPERM in a sandbox |
 | 17 | `fb_acquire` | `*out` | 0 | maps the framebuffer at `0x2000_0000_0000` and grabs input; out = 8 × u64: addr, width, height, pitch, bpp, red/green/blue shift; `EBUSY` if already owned |
 | 18 | `input_poll` | `buf, max` | count | non-blocking; 16-byte events `{kind u32, a u32, b i32, c i32}`. Key (kind 1): a = char, b = key code (1 enter, 2 backspace, 3 tab, 4 esc, 5–8 arrows, 11 home, 12 end, 13 delete, 14–15 page up and down, 19 print screen, 100+n Ctrl+letter), c = 1 and what was held (`HELD_*` in `libsefar::sys`). Mouse (kind 2): a = buttons (bits 0–2), bit 7 (`MOUSE_OWN_PIXELS`: a tablet went from one place on the screen to another, b and c count its own pixels) and, from bit 8, what was held on the keyboard (`HELD_*`), b = dx, c = dy (down positive) |
 | 19 | `mmap_anon` | `bytes` | address | zeroed read/write memory in `0x1000_0000_0000..+1 GiB` |
@@ -62,7 +62,7 @@ Paths are absolute UTF-8 strings passed as (pointer, length), at most 4096 bytes
 | 33 | `audit` | `msg, len` | 0 | adds a line to the kernel audit log, tagged by the kernel with pid and name (max 512 bytes) |
 
 | 34 | `kill` | `pid, flags` | count | flags 0: kill `pid`; 1: kill all its descendants. The target exits with code -9 at its next syscall return, timer tick in user mode, or blocking wait. Allowed for your own descendants; unrestricted processes may kill any process not started by the kernel. `init` can never be killed |
-| 35 | `console_leader` | none | 0 | Ctrl+C on the text console kills this process's descendants (the interactive shell calls it) |
+| 35 | `console_leader` | none | 0 | the unconfined shell on physical stdin claims Ctrl+C while graphical input is free. A live claim returns EBUSY to other processes |
 
 | 36 | `power` | `op` | does not return | 0 = power off (ACPI S5), 1 = restart; unrestricted processes only |
 
@@ -74,11 +74,11 @@ Paths are absolute UTF-8 strings passed as (pointer, length), at most 4096 bytes
 | 42 | `thread_exit` | `code` | does not return | ends the calling thread; when the main thread exits (`exit`), all others are stopped |
 | 43 | `thread_join` | `tid` | 0 | waits for a thread of the same process; `ESRCH` for an unknown id or the caller itself |
 | 44 | `poll` | `*fds, n, timeout_ms` | bitmask | `fds` is an array of `n` ≤ 64 u64 descriptors; bit *i* set when `fds[i]` is ready to read; 0 after the timeout |
-| 45 | `shm_open` | `name, len, size` | fd | opens (or creates, with `size` bytes, max 16 MiB) a named shared-memory object; needs `FS_WRITE`; it lives while any fd or mapping holds it |
+| 45 | `shm_open` | `name, len, size` | fd | opens (or creates, with `size` bytes, max 16 MiB) a named shared-memory object in the calling UID’s namespace. Needs `FS_WRITE`; it lives while any fd or mapping holds it |
 | 46 | `mmap_fd` | `fd, *len_out` | address | maps a file: shared memory is mapped shared (writable); other files as a private copy (max 64 MiB). The length is stored at `len_out` if it is not 0 |
 | 47 | `chmod` | `path, len, mode` | 0 | set the mode bits (owner `rwx` = bits 8-6, others = bits 2-0; group bits are ignored). Owner or root; needs `FS_WRITE` |
 | 48 | `chown` | `path, len, uid` | 0 | give `path` to `uid`; root only |
-| 49 | `perm` | `path, len, *out` | 0 | 2 × u64: owner uid and mode. Paths without an entry: root, `0755` (directory) or `0644` |
+| 49 | `perm` | `path, len, *out` | 0 | Subject to sandbox read policy. Returns owner uid and mode as two u64 values. Paths without an entry: root, `0755` (directory) or `0644` |
 | 50 | `consent_ask` | `text, len, detail, dlen, scope, slen` | 0, 1 or 2 | asks the person at the screen (the desktop's system request sheet); blocks until answered. `detail` (up to 2 KiB, e.g. a file's new content) and `scope` (e.g. `write_file:/disk/agents/assistant`) may be 0. The kernel adds the caller's pid, name, uid and sandbox capabilities. Returns 0 refused (also after 2 minutes, or when the desktop exits), 1 allowed once, 2 allowed for the session: then, for 10 minutes, requests of the same process with the same scope return 2 at once (audited). `ENOENT` when no desktop runs or the caller owns the display itself |
 | 51 | `consent_next` | `*buf, len` | bytes | display owner only: the oldest unanswered request as 8 × u64 (id, pid, uid, caps, then the lengths of name, text, detail, scope) followed by those four strings; 0 when none |
 | 52 | `consent_reply` | `id, answer` | 0 | display owner only: 0 refuse, 1 allow once, 2 allow for the session (only when the request has a scope) |
@@ -96,6 +96,12 @@ IP addresses are host-order u32 values (10.0.2.2 = `0x0A000202`). `read`, `write
 The program is a static ELF64 `ET_EXEC` for x86-64. The kernel rejects W+X segments, segments below `0x10000` or above `0x7000_0000_0000`, overlapping segments, and an entry point outside an executable segment.
 
 At entry, `rsp` points to `argc`, followed by `argv[0..argc]`, NULL, an empty envp (NULL), and auxv `AT_NULL`. fds 0/1/2 are set by the parent; the default is the console.
+
+## Native isolation rules
+
+The PTY creator may nominate itself or a descendant as leader. Without a foreground process group, VINTR and VQUIT signal the leader’s children and their descendants while the leader remains in the creator’s tree. PTYs do not claim the physical console. A foreground group must contain the caller or a descendant. Group signals recheck each recipient against the selecting process.
+
+Confined callers receive EPERM from the native thread, disk and PCI listings. A signed display driver can see its assigned PCI device only. Named shared memory is local to the process UID. A client can still give its window buffers to the compositor by passing file descriptors.
 
 ## File system layout (MVP)
 | Path | Contents |

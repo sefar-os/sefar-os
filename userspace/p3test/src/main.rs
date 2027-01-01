@@ -49,6 +49,10 @@ fn main(args: &[&str]) -> i32 {
         Some("jit") => jit(args.get(2).copied().unwrap_or("")),
         Some("mic") => mic(args.get(2).copied().unwrap_or("")),
         Some("shm-reader") => shm_reader(),
+        // Keeps one CPU busy until it is ended (scripts/test-monitor.py).
+        Some("spin") => loop {
+            core::hint::spin_loop();
+        },
         Some("spin-exit") => {
             let _ = thread::spawn(|| {
                 loop {

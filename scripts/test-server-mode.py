@@ -98,6 +98,23 @@ try:
     mark = len(out)
     send(b"id\r")
     check(wait_for("uid=1000(alice)"), "`id` shows the new user")
+    mark = len(out)
+    send(b"ps\r"); send(b"lspci -n\r")
+    send(b"echo session-ok\r")
+    check(wait_for("\r\nsession-ok"), "ordinary session responds")
+    listing = bytes(out[mark:])
+    check(b"TID  PID" in listing and b" sh " in listing and b"httpd" not in listing,
+          "ordinary ps is scoped to the account")
+    check(b"8086:100e" in listing, "ordinary lspci sees the network adapter")
+    send(b"upper\r"); time.sleep(1.0)
+    mark = len(out)
+    send(b"\x03")
+    send(b"echo alice-can-interrupt\r")
+    check(wait_for("\r\nalice-can-interrupt", 8) and b"^C (process" in out[mark:],
+          "Ctrl+C ends the ordinary user's foreground command")
+    if failures:
+        sys.exit(1)
+    mark = len(out)
     send(b"cat /disk/shadow\r"); send(b"cat /disk/SHADOW\r")
     send(b"echo x > /disk/system.cfg\r"); send(b"shutdown\r")
     send(b"echo mine > /disk/home/alice/a.txt\r"); send(b"cat /disk/home/alice/a.txt\r")
@@ -123,7 +140,7 @@ try:
     except subprocess.TimeoutExpired:
         check(False, "`shutdown` powers the machine off (ACPI S5)")
     shadow = subprocess.run(["mtype", "-i", disk, "::/SHADOW"], capture_output=True).stdout
-    check(shadow.startswith(b"root:20000:") and b"rootpw" not in shadow and b"alice:" in shadow,
+    check(shadow.startswith(b"root:200000:") and b"rootpw" not in shadow and b"alice:200000:" in shadow,
           "/disk/shadow holds PBKDF2 hashes, not passwords")
 finally:
     q.kill(); q.wait()

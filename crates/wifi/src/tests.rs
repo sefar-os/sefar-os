@@ -192,6 +192,12 @@ fn connects_with_wpa2() {
     assert!(a.iter().any(|a| matches!(a, Action::Link(true))));
     assert_eq!(s.state, State::Connected);
 
+    // A delayed duplicate of the initial third message must not reopen
+    // negotiation or replace installed keys while the link is active.
+    s.rx(&eapol_from_ap(&v, &v.m3), 530);
+    assert!(drain(&mut s).is_empty());
+    assert_eq!(s.state, State::Connected);
+
     // Group-addressed and unicast frames from the AP are decrypted.
     let deliver = |s: &mut Station, f: &[u8]| -> Vec<Vec<u8>> {
         s.rx(f, 600);
@@ -239,14 +245,22 @@ fn connects_with_wpa2() {
     assert_eq!(&f[..22], &v.sta_out[..22]);
     assert_eq!(&f[24..], &v.sta_out[24..]);
 
-    // Group key renewal.
-    s.rx(&eapol_from_ap(&v, &v.g1), 700);
+    // Once connected, renewals must use the protected link.
+    let renewal = eapol_from_ap(&v, &v.g1);
+    s.rx(&renewal, 690);
+    assert!(
+        !drain(&mut s)
+            .iter()
+            .any(|a| matches!(a, Action::SendData(_)))
+    );
+    let tk = prf_tk(&v);
+    let (_, last, _) = ccmp_decrypt(&v.ucast, |_| Some(tk)).unwrap();
+    s.rx(&ccmp_encrypt(&renewal, &tk, last + 1, 0).unwrap(), 700);
     let a = drain(&mut s);
     let Some(Action::SendData(f)) = a.iter().find(|a| matches!(a, Action::SendData(_))) else {
         panic!("no group reply")
     };
     // Now encrypted with the TK (PN 2): decrypt and compare.
-    let tk = prf_tk(&v);
     let (_, pn, p) = ccmp_decrypt(f, |_| Some(tk)).unwrap();
     assert_eq!(pn, 2);
     assert_eq!(&p[32..], &v.g2[..]);

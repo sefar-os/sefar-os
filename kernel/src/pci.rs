@@ -81,10 +81,14 @@ pub static FOUND: crate::sync::Mutex<Vec<Device>> = crate::sync::Mutex::new(Vec:
 
 /// The boot scan as text, one device per line:
 /// `bus:dev.fn vendor:device class subclass`.
-pub fn listing() -> alloc::string::String {
+pub fn listing(only: Option<u16>) -> alloc::string::String {
     let mut s = alloc::string::String::new();
     let screen = screen_card();
     for d in FOUND.lock().iter() {
+        let bdf = (d.bus as u16) << 8 | (d.dev as u16) << 3 | d.func as u16;
+        if only.is_some_and(|allowed| allowed != bdf) {
+            continue;
+        }
         s.push_str(&alloc::format!(
             "{:02x}:{:02x}.{} {:04x}:{:04x} {:02x} {:02x}{}\n",
             d.bus,

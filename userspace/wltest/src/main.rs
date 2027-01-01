@@ -64,6 +64,11 @@ fn serve(
             }
         }
         if let Ok(Some(c)) = os::try_wait(pid) {
+            // The client can exit between poll() and wait. Process the
+            // final protocol messages and EOF before checking Change::Gone.
+            for ch in srv.poll() {
+                stop(srv, &ch);
+            }
             break Some(c);
         }
         if os::sysinfo().uptime_ms > start + ms {

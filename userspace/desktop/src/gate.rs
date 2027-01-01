@@ -52,7 +52,9 @@ impl Gate {
             .filter(|u| u.uid >= 1000)
             .map(|u| u.name)
             .collect();
-        let mode = if people.is_empty() {
+        // A list that is there but names nobody is no first start: the setup
+        // makes an administrator without asking for a password.
+        let mode = if people.is_empty() && !users::is_kept(users::PASSWD) {
             Mode::Setup
         } else {
             Mode::Login
@@ -212,13 +214,10 @@ impl Ui {
                 let known = users::users().iter().any(|u| u.name == name);
                 // A user without a password cannot log in here (set one
                 // with `passwd NAME` on the text console).
-                let ok = known
-                    && users::shadow()
-                        .iter()
-                        .find(|h| h.name == name)
-                        .is_some_and(|h| h.verify(&password));
-                if ok {
+                let entry = users::shadow().into_iter().find(|h| h.name == name);
+                if let Some(h) = entry.filter(|h| known && h.verify(&password)) {
                     os::audit(&alloc::format!("login {} (desktop)", name));
+                    users::upgrade_hash(&h, &password);
                     self.vault = crate::vault::Vault::unlock(&name, &password);
                     self.enter_session(&name);
                 } else {
@@ -284,15 +283,15 @@ impl Ui {
     }
 }
 
-/// The first account: user, password (also root's), administrator.
+/// The first account: password (also root's), administrator, user. The user
+/// last: until then the setup is shown again if the power goes.
 fn create_first_account(name: &str, password: &str) -> Result<(), &'static str> {
+    users::may_add(name)?;
+    let both = [name, "root"].map(|who| users::make_hash(who, password));
+    users::save_hashes(&both).map_err(|_| "cannot write /disk/shadow")?;
+    users::save_accounts(users::ADMINS, &alloc::format!("{name}\n"))
+        .map_err(|_| "cannot write /disk/admins")?;
     users::add_user(name)?;
-    let mut shadow = users::shadow();
-    users::save_hash(&mut shadow, users::make_hash(name, password))
-        .map_err(|_| "cannot write /disk/shadow")?;
-    users::save_hash(&mut shadow, users::make_hash("root", password))
-        .map_err(|_| "cannot write /disk/shadow")?;
-    users::add_admin(name).map_err(|_| "cannot write /disk/admins")?;
     os::audit(&alloc::format!(
         "first run: account {} created (administrator; root has the same password)",
         name

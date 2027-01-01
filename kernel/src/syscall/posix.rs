@@ -6,7 +6,7 @@
 use super::linux_net as ln;
 use super::linux_proc as lp;
 use super::user::{check_range, copy_from_user, copy_to_user, put_u64s};
-use super::{MAX_IO, mkdir_path, open_path, sys_read, sys_write, unlink_path};
+use super::{MAX_IO, mkdir_path, open_or_make, open_path, sys_read, sys_write, unlink_path};
 use crate::arch::syscall::SyscallFrame;
 use crate::errno::{Errno, KResult};
 use crate::fs::{self, file::flags as fl, perm};
@@ -1131,8 +1131,11 @@ fn ioctl(p: &Process, fd: u64, req: u64, arg: u64) -> KResult<u64> {
         TIOCSPGRP => {
             let g = u32::from_le_bytes(copy_from_user(arg, 4)?.try_into().unwrap());
             match &pty {
-                Some(t) => t.set_foreground(g as u64),
-                None => FG_PGRP.store(g as u64, Ordering::SeqCst),
+                Some(t) => t.set_foreground(p.pid, g as u64)?,
+                None => {
+                    crate::pty::check_foreground(p.pid, g as u64)?;
+                    FG_PGRP.store(g as u64, Ordering::SeqCst);
+                }
             }
             Ok(0)
         }
@@ -1292,10 +1295,8 @@ fn open(p: &Process, path: String, flags: u64) -> KResult<u64> {
     const O_DIRECTORY: u64 = 0x10000;
     const O_PATH: u64 = 0o10000000;
     // Lock files and mkstemp count on it: of several programs that make the
-    // same new file, one gets it. They look and make in turns, one at a time.
-    static MAKING: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+    // same new file, one gets it (`open_or_make` looks and makes in turns).
     let new = flags & O_CREAT_EXCL == O_CREAT_EXCL && flags & O_PATH == 0;
-    let _turn = new.then(|| MAKING.lock());
     if new {
         p.sandbox.lock().check_read(&path)?;
         if fs::stat(&path).is_ok() {
@@ -1321,7 +1322,7 @@ fn open(p: &Process, path: String, flags: u64) -> KResult<u64> {
     }
     if !is_dir {
         // The path is kept to name the file's mappings in crash reports.
-        let fd = open_path(p, path.clone(), open_flags(flags))?;
+        let fd = open_or_make(p, path.clone(), open_flags(flags), new)?;
         p.note_opened(fd, &path);
         return Ok(fd);
     }
